@@ -21,11 +21,30 @@ This creates `LUT Compressor.app` - a standalone Mac application.
 
 ## Installing
 
+### If you downloaded from GitHub Releases:
+
+macOS will block the app because it's not code-signed. Run this in Terminal:
+
 ```bash
-# Copy to Applications folder
+# Remove quarantine flag
+xattr -cr "LUT Compressor.app"
+
+# Move to Applications
+mv "LUT Compressor.app" /Applications/
+
+# Open it
+open /Applications/"LUT Compressor.app"
+```
+
+### If you built from source:
+
+Apps built locally don't have quarantine issues:
+
+```bash
+# Just move it
 cp -r "LUT Compressor.app" /Applications/
 
-# Or just double-click the app to run it
+# Or run directly
 open "LUT Compressor.app"
 ```
 
@@ -103,7 +122,17 @@ LUT Compressor.app/
 
 ## Troubleshooting
 
-### App won't open
+### "App is damaged" error
+If you see "LUT Compressor.app is damaged and can't be opened":
+
+```bash
+xattr -cr "LUT Compressor.app"
+```
+
+This removes the quarantine flag macOS adds to downloaded apps. This is needed because the app isn't code-signed with an Apple Developer certificate.
+
+### App won't open (other reasons)
+- Make sure you removed quarantine first (see above)
 - Right-click → Open (first time only)
 - Or: System Settings → Privacy & Security → Allow
 
