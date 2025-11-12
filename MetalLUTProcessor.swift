@@ -1,0 +1,483 @@
+#!/usr/bin/env swift
+
+import Foundation
+import AVFoundation
+import Metal
+import CoreVideo
+import VideoToolbox
+
+// MARK: - CUBE LUT Parser
+
+struct LUT3D {
+    let size: Int
+    let data: [Float]  // RGB triplets, size^3 * 3 values
+
+    init?(cubePath: String) {
+        guard let content = try? String(contentsOfFile: cubePath, encoding: .utf8) else {
+            print("Error: Could not read CUBE file at \(cubePath)")
+            return nil
+        }
+
+        var lutSize = 0
+        var lutData: [Float] = []
+
+        let lines = content.components(separatedBy: .newlines)
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+
+            // Skip comments and empty lines
+            if trimmed.isEmpty || trimmed.hasPrefix("#") {
+                continue
+            }
+
+            // Parse LUT size
+            if trimmed.hasPrefix("LUT_3D_SIZE") {
+                let components = trimmed.components(separatedBy: .whitespaces)
+                if components.count >= 2, let size = Int(components[1]) {
+                    lutSize = size
+                }
+                continue
+            }
+
+            // Parse RGB values
+            let components = trimmed.components(separatedBy: .whitespaces)
+            if components.count >= 3 {
+                if let r = Float(components[0]),
+                   let g = Float(components[1]),
+                   let b = Float(components[2]) {
+                    lutData.append(contentsOf: [r, g, b])
+                }
+            }
+        }
+
+        guard lutSize > 0, lutData.count == lutSize * lutSize * lutSize * 3 else {
+            print("Error: Invalid CUBE file format")
+            return nil
+        }
+
+        self.size = lutSize
+        self.data = lutData
+    }
+}
+
+// MARK: - Metal LUT Processor
+
+class MetalLUTProcessor {
+    let device: MTLDevice
+    let commandQueue: MTLCommandQueue
+    let pipelineState: MTLComputePipelineState
+    let lutTexture: MTLTexture
+
+    init?(lut: LUT3D) {
+        // Get Metal device (M4)
+        guard let device = MTLCreateSystemDefaultDevice() else {
+            print("Error: Metal is not supported on this device")
+            return nil
+        }
+        self.device = device
+
+        // Create command queue
+        guard let commandQueue = device.makeCommandQueue() else {
+            print("Error: Could not create Metal command queue")
+            return nil
+        }
+        self.commandQueue = commandQueue
+
+        // Load shader
+        guard let library = try? device.makeDefaultLibrary(bundle: Bundle.main) else {
+            print("Error: Could not create Metal library")
+            return nil
+        }
+
+        guard let function = library.makeFunction(name: "apply3DLUT") else {
+            print("Error: Could not find Metal function 'apply3DLUT'")
+            return nil
+        }
+
+        guard let pipelineState = try? device.makeComputePipelineState(function: function) else {
+            print("Error: Could not create compute pipeline state")
+            return nil
+        }
+        self.pipelineState = pipelineState
+
+        // Create 3D texture for LUT
+        let textureDescriptor = MTLTextureDescriptor()
+        textureDescriptor.textureType = .type3D
+        textureDescriptor.pixelFormat = .rgba32Float
+        textureDescriptor.width = lut.size
+        textureDescriptor.height = lut.size
+        textureDescriptor.depth = lut.size
+        textureDescriptor.usage = [.shaderRead]
+        textureDescriptor.storageMode = .shared
+
+        guard let lutTexture = device.makeTexture(descriptor: textureDescriptor) else {
+            print("Error: Could not create LUT texture")
+            return nil
+        }
+        self.lutTexture = lutTexture
+
+        // Upload LUT data to GPU
+        let bytesPerRow = lut.size * 4 * MemoryLayout<Float>.stride
+        let bytesPerImage = bytesPerRow * lut.size
+
+        // Convert RGB triplets to RGBA (add alpha = 1.0)
+        var rgbaData: [Float] = []
+        for i in stride(from: 0, to: lut.data.count, by: 3) {
+            rgbaData.append(lut.data[i])     // R
+            rgbaData.append(lut.data[i + 1]) // G
+            rgbaData.append(lut.data[i + 2]) // B
+            rgbaData.append(1.0)              // A
+        }
+
+        let region = MTLRegion(
+            origin: MTLOrigin(x: 0, y: 0, z: 0),
+            size: MTLSize(width: lut.size, height: lut.size, depth: lut.size)
+        )
+
+        rgbaData.withUnsafeBytes { ptr in
+            lutTexture.replace(
+                region: region,
+                mipmapLevel: 0,
+                slice: 0,
+                withBytes: ptr.baseAddress!,
+                bytesPerRow: bytesPerRow,
+                bytesPerImage: bytesPerImage
+            )
+        }
+    }
+
+    func processPixelBuffer(_ pixelBuffer: CVPixelBuffer) -> CVPixelBuffer? {
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+
+        // Create Metal textures from CVPixelBuffer
+        var inputTexture: CVMetalTexture?
+        let inputStatus = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            textureCache,
+            pixelBuffer,
+            nil,
+            .bgra8Unorm,
+            width,
+            height,
+            0,
+            &inputTexture
+        )
+
+        guard inputStatus == kCVReturnSuccess,
+              let inputTex = inputTexture,
+              let inputMetalTexture = CVMetalTextureGetTexture(inputTex) else {
+            return nil
+        }
+
+        // Create output pixel buffer
+        var outputPixelBuffer: CVPixelBuffer?
+        let pixelBufferAttributes: [String: Any] = [
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ]
+
+        CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            pixelBufferAttributes as CFDictionary,
+            &outputPixelBuffer
+        )
+
+        guard let outputBuffer = outputPixelBuffer else { return nil }
+
+        var outputTexture: CVMetalTexture?
+        let outputStatus = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            textureCache,
+            outputBuffer,
+            nil,
+            .bgra8Unorm,
+            width,
+            height,
+            0,
+            &outputTexture
+        )
+
+        guard outputStatus == kCVReturnSuccess,
+              let outputTex = outputTexture,
+              let outputMetalTexture = CVMetalTextureGetTexture(outputTex) else {
+            return nil
+        }
+
+        // Execute Metal shader
+        guard let commandBuffer = commandQueue.makeCommandBuffer(),
+              let computeEncoder = commandBuffer.makeComputeCommandEncoder() else {
+            return nil
+        }
+
+        computeEncoder.setComputePipelineState(pipelineState)
+        computeEncoder.setTexture(inputMetalTexture, index: 0)
+        computeEncoder.setTexture(outputMetalTexture, index: 1)
+        computeEncoder.setTexture(lutTexture, index: 2)
+
+        let threadgroupSize = MTLSize(width: 16, height: 16, depth: 1)
+        let threadgroups = MTLSize(
+            width: (width + threadgroupSize.width - 1) / threadgroupSize.width,
+            height: (height + threadgroupSize.height - 1) / threadgroupSize.height,
+            depth: 1
+        )
+
+        computeEncoder.dispatchThreadgroups(threadgroups, threadsPerThreadgroup: threadgroupSize)
+        computeEncoder.endEncoding()
+
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+
+        return outputBuffer
+    }
+
+    private lazy var textureCache: CVMetalTextureCache = {
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
+        return cache!
+    }()
+}
+
+// MARK: - Video Processor
+
+class VideoProcessor {
+    let inputURL: URL
+    let outputURL: URL
+    let lutProcessor: MetalLUTProcessor
+    let targetBitrate: Int
+
+    init(inputURL: URL, outputURL: URL, lutProcessor: MetalLUTProcessor, targetBitrate: Int) {
+        self.inputURL = inputURL
+        self.outputURL = outputURL
+        self.lutProcessor = lutProcessor
+        self.targetBitrate = targetBitrate
+    }
+
+    func process(progressCallback: @escaping (Double) -> Void) -> Bool {
+        let asset = AVAsset(url: inputURL)
+
+        guard let videoTrack = asset.tracks(withMediaType: .video).first else {
+            print("Error: No video track found")
+            return false
+        }
+
+        let audioTracks = asset.tracks(withMediaType: .audio)
+
+        // Create reader
+        guard let reader = try? AVAssetReader(asset: asset) else {
+            print("Error: Could not create asset reader")
+            return false
+        }
+
+        let videoOutputSettings: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+
+        let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoOutputSettings)
+        reader.add(videoOutput)
+
+        // Add audio output if present
+        var audioOutput: AVAssetReaderTrackOutput?
+        if let audioTrack = audioTracks.first {
+            audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            if let output = audioOutput {
+                reader.add(output)
+            }
+        }
+
+        // Create writer
+        try? FileManager.default.removeItem(at: outputURL)
+
+        guard let writer = try? AVAssetWriter(url: outputURL, fileType: .mov) else {
+            print("Error: Could not create asset writer")
+            return false
+        }
+
+        let naturalSize = videoTrack.naturalSize
+
+        // VideoToolbox H.265 settings
+        let compressionProperties: [String: Any] = [
+            AVVideoAverageBitRateKey: targetBitrate,
+            AVVideoExpectedSourceFrameRateKey: videoTrack.nominalFrameRate
+        ]
+
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: naturalSize.width,
+            AVVideoHeightKey: naturalSize.height,
+            AVVideoCompressionPropertiesKey: compressionProperties
+        ]
+
+        let writerInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        writerInput.expectsMediaDataInRealTime = false
+
+        let pixelBufferAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: writerInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: Int(naturalSize.width),
+                kCVPixelBufferHeightKey as String: Int(naturalSize.height),
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ]
+        )
+
+        writer.add(writerInput)
+
+        // Add audio writer input if audio present
+        var audioWriterInput: AVAssetWriterInput?
+        if audioTracks.count > 0 {
+            let audioSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48000,
+                AVNumberOfChannelsKey: 2,
+                AVEncoderBitRateKey: 256000
+            ]
+
+            audioWriterInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            audioWriterInput?.expectsMediaDataInRealTime = false
+            if let input = audioWriterInput {
+                writer.add(input)
+            }
+        }
+
+        // Start reading and writing
+        guard reader.startReading(), writer.startWriting() else {
+            print("Error: Could not start reader/writer")
+            return false
+        }
+
+        writer.startSession(atSourceTime: .zero)
+
+        let duration = asset.duration.seconds
+        var processedFrames = 0
+        let totalFrames = Int(duration * Double(videoTrack.nominalFrameRate))
+
+        let dispatchGroup = DispatchGroup()
+
+        // Process video
+        dispatchGroup.enter()
+        writerInput.requestMediaDataWhenReady(on: DispatchQueue(label: "video")) {
+            while writerInput.isReadyForMoreMediaData {
+                guard let sampleBuffer = videoOutput.copyNextSampleBuffer() else {
+                    writerInput.markAsFinished()
+                    dispatchGroup.leave()
+                    break
+                }
+
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+                    continue
+                }
+
+                // Apply LUT on GPU!
+                if let processedBuffer = self.lutProcessor.processPixelBuffer(pixelBuffer) {
+                    let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                    pixelBufferAdaptor.append(processedBuffer, withPresentationTime: presentationTime)
+
+                    processedFrames += 1
+                    if processedFrames % 10 == 0 {
+                        let progress = Double(processedFrames) / Double(totalFrames)
+                        progressCallback(min(progress, 1.0))
+                    }
+                }
+            }
+        }
+
+        // Process audio if present
+        if let audioInput = audioWriterInput, let audioOut = audioOutput {
+            dispatchGroup.enter()
+            audioInput.requestMediaDataWhenReady(on: DispatchQueue(label: "audio")) {
+                while audioInput.isReadyForMoreMediaData {
+                    guard let sampleBuffer = audioOut.copyNextSampleBuffer() else {
+                        audioInput.markAsFinished()
+                        dispatchGroup.leave()
+                        break
+                    }
+                    audioInput.append(sampleBuffer)
+                }
+            }
+        }
+
+        dispatchGroup.wait()
+
+        writer.finishWriting {
+            progressCallback(1.0)
+        }
+
+        return writer.status == .completed
+    }
+}
+
+// MARK: - Main Program
+
+func main() {
+    let args = CommandLine.arguments
+
+    guard args.count >= 5 else {
+        print("Usage: MetalLUTProcessor <input.mov> <output.mov> <lut.cube> <bitrate_mbps>")
+        exit(1)
+    }
+
+    let inputPath = args[1]
+    let outputPath = args[2]
+    let lutPath = args[3]
+    let bitrateMbps = Int(args[4]) ?? 50
+
+    // Parse LUT
+    guard let lut = LUT3D(cubePath: lutPath) else {
+        print("Error: Could not parse LUT file")
+        exit(1)
+    }
+
+    print("✓ Loaded \(lut.size)x\(lut.size)x\(lut.size) LUT")
+
+    // Create Metal processor
+    guard let processor = MetalLUTProcessor(lut: lut) else {
+        print("Error: Could not initialize Metal LUT processor")
+        exit(1)
+    }
+
+    print("✓ Metal GPU ready (M4 Media Engine)")
+
+    // Process video
+    let inputURL = URL(fileURLWithPath: inputPath)
+    let outputURL = URL(fileURLWithPath: outputPath)
+    let targetBitrate = bitrateMbps * 1_000_000
+
+    let videoProcessor = VideoProcessor(
+        inputURL: inputURL,
+        outputURL: outputURL,
+        lutProcessor: processor,
+        targetBitrate: targetBitrate
+    )
+
+    print("Processing video with GPU-accelerated LUT...")
+
+    var lastProgress = 0.0
+    let success = videoProcessor.process { progress in
+        if progress - lastProgress >= 0.01 {
+            let percent = Int(progress * 100)
+            print("\rProgress: \(percent)%", terminator: "")
+            fflush(stdout)
+            lastProgress = progress
+        }
+    }
+
+    print("")  // New line after progress
+
+    if success {
+        print("✓ Success! Output: \(outputPath)")
+        exit(0)
+    } else {
+        print("✗ Failed to process video")
+        exit(1)
+    }
+}
+
+main()
