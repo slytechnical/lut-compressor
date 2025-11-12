@@ -32,6 +32,10 @@ Python scripts and native Mac app for batch compressing video footage with optio
 2. **GPU Script** (`compress_gpu.py`) - Command-line with Metal GPU acceleration
 3. **CPU Script** (`compress.py`) - Command-line with CPU-based LUT processing
 
+## Screenshots
+
+<img src="lut-compressor-screenshot.png" width="600" alt="LUT Compressor Mac App Interface">
+
 ## Requirements
 
 - **macOS** with Apple Silicon (M1/M2/M3/M4)
