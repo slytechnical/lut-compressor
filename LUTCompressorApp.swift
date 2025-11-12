@@ -220,13 +220,35 @@ struct ContentView: View {
 
                     // Status message
                     if !processor.statusMessage.isEmpty {
-                        HStack {
-                            Image(systemName: processor.hasError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                .foregroundColor(processor.hasError ? .orange : .green)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Image(systemName: processor.hasError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                    .foregroundColor(processor.hasError ? .orange : .green)
+
+                                Text(processor.hasError ? "Error" : "Success")
+                                    .font(.caption.bold())
+                                    .foregroundColor(.secondary)
+
+                                Spacer()
+
+                                Button("Copy") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(processor.statusMessage, forType: .string)
+                                }
+                                .font(.caption)
+                            }
 
                             Text(processor.statusMessage)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            if processor.hasError {
+                                Text("💡 Tip: Open Console.app to see full output")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary.opacity(0.7))
+                            }
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -384,8 +406,21 @@ class VideoProcessorManager: ObservableObject {
     }
 
     func runMetalProcessor(input: URL, output: URL, lut: URL, bitrate: Int) async -> Bool {
+        // Get the path to the Metal processor inside the app bundle
+        let bundle = Bundle.main
+        let processorPath: String
+
+        if let bundlePath = bundle.path(forResource: "metal_lut_processor", ofType: nil) {
+            processorPath = bundlePath
+            print("✓ Found processor in bundle: \(processorPath)")
+        } else {
+            // Fallback to current directory
+            processorPath = "./metal_lut_processor"
+            print("⚠ Using fallback path: \(processorPath)")
+        }
+
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "./metal_lut_processor")
+        process.executableURL = URL(fileURLWithPath: processorPath)
         process.arguments = [
             input.path,
             output.path,
@@ -393,12 +428,60 @@ class VideoProcessorManager: ObservableObject {
             String(bitrate)
         ]
 
+        // Capture stdout and stderr
+        let outputPipe = Pipe()
+        let errorPipe = Pipe()
+        process.standardOutput = outputPipe
+        process.standardError = errorPipe
+
+        print("\n=== Starting Metal Processor ===")
+        print("Command: \(processorPath)")
+        print("Input: \(input.path)")
+        print("Output: \(output.path)")
+        print("LUT: \(lut.path)")
+        print("Bitrate: \(bitrate) Mbps")
+
         do {
             try process.run()
+
+            // Read output in background
+            let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
+            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+
             process.waitUntilExit()
-            return process.terminationStatus == 0
+
+            let output = String(data: outputData, encoding: .utf8) ?? ""
+            let errorOutput = String(data: errorData, encoding: .utf8) ?? ""
+
+            print("\n--- Process Output ---")
+            if !output.isEmpty {
+                print(output)
+            }
+
+            if !errorOutput.isEmpty {
+                print("\n--- Process Errors ---")
+                print(errorOutput)
+            }
+
+            print("\nExit code: \(process.terminationStatus)")
+            print("=== Metal Processor Finished ===\n")
+
+            if process.terminationStatus != 0 {
+                await MainActor.run {
+                    self.statusMessage = "Error: Exit code \(process.terminationStatus). Check Console.app for details."
+                    if !errorOutput.isEmpty {
+                        self.statusMessage += "\n\(errorOutput.prefix(200))"
+                    }
+                }
+                return false
+            }
+
+            return true
         } catch {
-            print("Error running processor: \(error)")
+            print("❌ Error launching processor: \(error)")
+            await MainActor.run {
+                self.statusMessage = "Failed to launch processor: \(error.localizedDescription)"
+            }
             return false
         }
     }
