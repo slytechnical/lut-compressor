@@ -80,7 +80,7 @@ struct ContentView: View {
                 Text("LUT Video Compressor")
                     .font(.title2.bold())
 
-                Text("GPU-Accelerated • M4 Optimized")
+                Text("GPU-Accelerated • Apple Silicon")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -199,13 +199,23 @@ struct ContentView: View {
                     // LUT selection
                     VStack(spacing: 12) {
                         HStack {
-                            Text("LUT FILE")
+                            Text("LUT FILE (OPTIONAL)")
                                 .font(.caption.bold())
                                 .foregroundColor(.secondary)
 
                             Spacer()
 
                             if selectedLUT != nil {
+                                Button(action: { selectedLUT = nil }) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "xmark.circle.fill")
+                                        Text("Clear")
+                                    }
+                                    .font(.caption)
+                                    .foregroundColor(.red)
+                                }
+                                .buttonStyle(.plain)
+
                                 Button(action: openLUTDirectory) {
                                     HStack(spacing: 4) {
                                         Image(systemName: "folder.badge.gearshape")
@@ -223,7 +233,7 @@ struct ContentView: View {
                                 Image(systemName: "paintpalette.fill")
                                     .foregroundColor(selectedLUT == nil ? .secondary : .blue)
 
-                                Text(selectedLUT?.lastPathComponent ?? "Choose LUT (.cube)")
+                                Text(selectedLUT?.lastPathComponent ?? "Choose LUT (.cube) or skip for no LUT")
                                     .lineLimit(1)
 
                                 Spacer()
@@ -331,7 +341,7 @@ struct ContentView: View {
                         Toggle(isOn: $preserveAudio) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Preserve All Audio Channels")
-                                Text("Default: Downmix to stereo for S5 IIx 4-channel audio")
+                                Text("Default: Downmix 4-channel audio to stereo")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                             }
@@ -469,7 +479,7 @@ struct ContentView: View {
     }
 
     var canProcess: Bool {
-        !selectedVideos.isEmpty && selectedLUT != nil && outputDirectory != nil
+        !selectedVideos.isEmpty && outputDirectory != nil
     }
 
     func handleDrop(providers: [NSItemProvider]) -> Bool {
@@ -766,8 +776,7 @@ struct ContentView: View {
     }
 
     func startProcessing() {
-        guard let lut = selectedLUT,
-              let output = outputDirectory else { return }
+        guard let output = outputDirectory else { return }
 
         // Convert custom bitrates from strings to integers
         var bitrateMap: [String: Int] = [:]
@@ -786,7 +795,7 @@ struct ContentView: View {
 
         processor.processVideos(
             videos: selectedVideos,
-            lut: lut,
+            lut: selectedLUT,  // Can be nil
             outputDirectory: output,
             customBitrates: bitrateMap,
             preserveAudio: preserveAudio
@@ -837,7 +846,7 @@ class VideoProcessorManager: ObservableObject {
         return outputURL
     }
 
-    func processVideos(videos: [URL], lut: URL, outputDirectory: URL, customBitrates: [String: Int], preserveAudio: Bool = false) {
+    func processVideos(videos: [URL], lut: URL?, outputDirectory: URL, customBitrates: [String: Int], preserveAudio: Bool = false) {
         isProcessing = true
         hasError = false
         statusMessage = ""
@@ -986,7 +995,7 @@ class VideoProcessorManager: ObservableObject {
         return 50
     }
 
-    func runMetalProcessor(input: URL, output: URL, lut: URL, bitrate: Int, preserveAudio: Bool = false) async -> Bool {
+    func runMetalProcessor(input: URL, output: URL, lut: URL?, bitrate: Int, preserveAudio: Bool = false) async -> Bool {
         // Get the path to the Metal processor inside the app bundle
         let bundle = Bundle.main
         let processorPath: String
@@ -1002,12 +1011,14 @@ class VideoProcessorManager: ObservableObject {
             print("⚠ Using fallback path: \(processorPath)")
         }
 
+        let lutArg = lut?.path ?? "none"
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: processorPath)
         process.arguments = [
             input.path,
             output.path,
-            lut.path,
+            lutArg,
             String(bitrate),
             preserveAudio ? "preserve" : "downmix"
         ]
@@ -1022,7 +1033,7 @@ class VideoProcessorManager: ObservableObject {
         print("Command: \(processorPath)")
         print("Input: \(input.path)")
         print("Output: \(output.path)")
-        print("LUT: \(lut.path)")
+        print("LUT: \(lutArg)")
         print("Bitrate: \(bitrate) Mbps")
 
         let outputLock = NSLock()
@@ -1109,7 +1120,7 @@ class VideoProcessorManager: ObservableObject {
                 Command: \(processorPath)
                 Input: \(input.path)
                 Output: \(output.path)
-                LUT: \(lut.path)
+                LUT: \(lutArg)
                 Bitrate: \(bitrate) Mbps
 
                 Exit Code: \(process.terminationStatus)
@@ -1137,7 +1148,7 @@ class VideoProcessorManager: ObservableObject {
             Command: \(processorPath)
             Input: \(input.path)
             Output: \(output.path)
-            LUT: \(lut.path)
+            LUT: \(lutArg)
             Bitrate: \(bitrate) Mbps
 
             Error: \(error.localizedDescription)

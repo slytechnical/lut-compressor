@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-GPU-Accelerated Video compression script for Panasonic S5 IIx footage
-Uses Metal shaders for LUT application on M4 GPU
+GPU-Accelerated Video compression script with Metal shaders
+Uses Metal GPU compute shaders for LUT application (Apple Silicon)
 Uses VideoToolbox for hardware H.265 encoding
 
 This version is MUCH faster than the CPU-based LUT processing in compress.py
@@ -164,7 +164,7 @@ def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_
         print(f"  Output Resolution: {resolution_override} (custom)")
 
     print()
-    print(f"  🚀 Processing with GPU-accelerated LUT (Metal + M4 Media Engine)")
+    print(f"  🚀 Processing with GPU-accelerated LUT (Metal + Hardware Encoding)")
     print()
 
     # Note: Resolution override would require modifying the Metal processor
@@ -269,7 +269,7 @@ Examples:
     )
 
     parser.add_argument('--lut', type=str, default=DEFAULT_LUT_FILE,
-                        help=f'Path to LUT file (default: {DEFAULT_LUT_FILE})')
+                        help=f'Path to LUT file (default: {DEFAULT_LUT_FILE}). Use "none" to preserve original color grading without LUT.')
     parser.add_argument('--bitrate', type=int, default=None,
                         help='Override bitrate in Mbps (default: auto-calculated based on resolution)')
     parser.add_argument('--resolution', type=str, default=None,
@@ -291,8 +291,8 @@ Examples:
     resolution_override = args.resolution
 
     print("=" * 60)
-    print("Panasonic S5 IIx GPU-Accelerated Video Compression")
-    print("Metal Shaders + M4 Media Engine")
+    print("GPU-Accelerated Video Compression")
+    print("Metal Shaders + Hardware Encoding (Apple Silicon)")
     print("=" * 60)
 
     # Check if Metal processor exists
@@ -309,14 +309,17 @@ Examples:
         print(f"  mkdir {INPUT_DIR}")
         sys.exit(1)
 
-    # Check if LUT file exists
-    lut_path = Path(LUT_FILE)
-    if not lut_path.exists():
-        print(f"[ERROR] LUT file not found: {LUT_FILE}")
-        print(f"Make sure '{LUT_FILE}' exists")
-        sys.exit(1)
-
-    print(f"\n✓ LUT file: {LUT_FILE}")
+    # Check if LUT file exists (unless "none")
+    if LUT_FILE.lower() == "none":
+        lut_path = Path("none")  # Will be passed as "none" to processor
+        print(f"\n✓ No LUT - preserving original color grading")
+    else:
+        lut_path = Path(LUT_FILE)
+        if not lut_path.exists():
+            print(f"[ERROR] LUT file not found: {LUT_FILE}")
+            print(f"Make sure '{LUT_FILE}' exists, or use --lut none to skip LUT")
+            sys.exit(1)
+        print(f"\n✓ LUT file: {LUT_FILE}")
     print(f"✓ Input directory: {INPUT_DIR}")
     print(f"✓ GPU processor: {METAL_PROCESSOR}")
     if bitrate_override:

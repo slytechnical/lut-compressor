@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Video compression script for Panasonic S5 IIx footage
-Applies LUT and compresses to H.265 using Mac GPU acceleration
+Video compression script with LUT application
+Applies LUT and compresses to H.265 using hardware acceleration (Apple Silicon)
 """
 
 import os
@@ -57,11 +57,9 @@ def calculate_target_bitrate(width, height, fps):
     Calculate optimal bitrate based on resolution and frame rate.
     Uses bits-per-pixel method tuned for H.265/HEVC.
 
-    S5 IIx can shoot:
-    - 1080p (24, 30, 60, 120fps)
-    - 4K (24, 30, 60fps)
-    - 5.9K (24, 30fps)
-    - 6K open gate (24, 30fps)
+    Supports common resolutions:
+    - 1080p, 4K, 5.9K, 6K open gate
+    - Various frame rates (24, 30, 60, 120fps)
     """
     pixel_count = width * height
 
@@ -181,7 +179,7 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
     print()
 
     # Construct ffmpeg command
-    # Using VideoToolbox for hardware acceleration on Mac (M4)
+    # Using VideoToolbox for hardware acceleration (Apple Silicon)
     # Note: VideoToolbox quality scale is 0-100 (lower = better quality)
     # We'll calculate quality based on target bitrate expectations
     vt_quality = 65  # Good balance of quality/size (50-70 range is typical)
@@ -189,8 +187,8 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
     cmd = [
         'ffmpeg',
         '-i', str(input_path),
-        '-vf', f"lut3d='{lut_path}'",     # Apply LUT (CPU process, but feed to GPU encoder)
-        '-c:v', 'hevc_videotoolbox',      # H.265 hardware encoding on M4
+        '-vf', f"lut3d='{lut_path}'",     # Apply LUT (CPU process, but feed to hardware encoder)
+        '-c:v', 'hevc_videotoolbox',      # H.265 hardware encoding
         '-q:v', str(vt_quality),          # Quality-based (better for VT than bitrate)
         '-tag:v', 'hvc1',                  # Compatibility tag
         '-allow_sw', '0',                  # Force hardware, fail if unavailable
@@ -198,10 +196,10 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
     ]
 
     # Handle audio encoding
-    # S5 IIx records 4 mono streams (quadraphonic), but typically only first 2 have audio
+    # Some cameras record 4 mono streams (quadraphonic), often with content only in first 2
     if info['has_audio']:
         if info['audio_streams'] == 4 and info['audio_channels'] == 4 and not preserve_audio:
-            # S5 IIx quadraphonic: take first 2 streams and merge to stereo
+            # Quadraphonic audio: take first 2 streams and merge to stereo
             print(f"  Audio mode: Using first 2 channels (stereo) from 4-channel recording")
             cmd.extend([
                 '-map', '0:v:0',           # Map video
@@ -229,8 +227,8 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
         str(output_path)
     ])
 
-    print(f"  Encoding with H.265 using M4 Media Engine (VideoToolbox)...")
-    print(f"  Note: LUT application uses CPU, encoding uses GPU hardware")
+    print(f"  Encoding with H.265 using Hardware Media Engine (VideoToolbox)...")
+    print(f"  Note: LUT application uses CPU, encoding uses dedicated hardware")
     print()
 
     try:
@@ -428,7 +426,8 @@ def main():
     args = parser.parse_args()
 
     print("=" * 60)
-    print("Panasonic S5 IIx Video Compression with LUT")
+    print("Video Compression with LUT Application")
+    print("Hardware Encoding (Apple Silicon)")
     print("=" * 60)
 
     # Check if input directory exists

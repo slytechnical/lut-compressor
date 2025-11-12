@@ -70,7 +70,7 @@ class MetalLUTProcessor {
     let lutTexture: MTLTexture
 
     init?(lut: LUT3D) {
-        // Get Metal device (M4)
+        // Get Metal device
         guard let device = MTLCreateSystemDefaultDevice() else {
             print("Error: Metal is not supported on this device")
             return nil
@@ -282,11 +282,11 @@ class MetalLUTProcessor {
 class VideoProcessor {
     let inputURL: URL
     let outputURL: URL
-    let lutProcessor: MetalLUTProcessor
+    let lutProcessor: MetalLUTProcessor?
     let targetBitrate: Int
     let preserveAudio: Bool
 
-    init(inputURL: URL, outputURL: URL, lutProcessor: MetalLUTProcessor, targetBitrate: Int, preserveAudio: Bool = false) {
+    init(inputURL: URL, outputURL: URL, lutProcessor: MetalLUTProcessor?, targetBitrate: Int, preserveAudio: Bool = false) {
         self.inputURL = inputURL
         self.outputURL = outputURL
         self.lutProcessor = lutProcessor
@@ -436,16 +436,27 @@ class VideoProcessor {
                     continue
                 }
 
-                // Apply LUT on GPU!
-                if let processedBuffer = self.lutProcessor.processPixelBuffer(pixelBuffer) {
-                    let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                    pixelBufferAdaptor.append(processedBuffer, withPresentationTime: presentationTime)
-
-                    processedFrames += 1
-                    if processedFrames % 10 == 0 {
-                        let progress = Double(processedFrames) / Double(totalFrames)
-                        progressCallback(min(progress, 1.0))
+                // Apply LUT on GPU (or passthrough if no LUT)
+                let bufferToWrite: CVPixelBuffer
+                if let processor = self.lutProcessor {
+                    // Apply LUT transformation
+                    if let processedBuffer = processor.processPixelBuffer(pixelBuffer) {
+                        bufferToWrite = processedBuffer
+                    } else {
+                        continue  // Skip frame if processing failed
                     }
+                } else {
+                    // No LUT - passthrough original pixels
+                    bufferToWrite = pixelBuffer
+                }
+
+                let presentationTime = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                pixelBufferAdaptor.append(bufferToWrite, withPresentationTime: presentationTime)
+
+                processedFrames += 1
+                if processedFrames % 10 == 0 {
+                    let progress = Double(processedFrames) / Double(totalFrames)
+                    progressCallback(min(progress, 1.0))
                 }
             }
         }
@@ -488,7 +499,8 @@ func main() {
     let args = CommandLine.arguments
 
     guard args.count >= 5 else {
-        print("Usage: MetalLUTProcessor <input.mov> <output.mov> <lut.cube> <bitrate_mbps> [preserve|downmix]")
+        print("Usage: MetalLUTProcessor <input.mov> <output.mov> <lut.cube|none> <bitrate_mbps> [preserve|downmix]")
+        print("  Use 'none' for LUT path to preserve original color grading without LUT")
         exit(1)
     }
 
@@ -499,21 +511,27 @@ func main() {
     let audioMode = args.count >= 6 ? args[5] : "downmix"
     let preserveAudio = (audioMode == "preserve")
 
-    // Parse LUT
-    guard let lut = LUT3D(cubePath: lutPath) else {
-        print("Error: Could not parse LUT file")
-        exit(1)
+    // Parse LUT (optional)
+    var processor: MetalLUTProcessor? = nil
+    if lutPath != "none" && !lutPath.isEmpty {
+        guard let lut = LUT3D(cubePath: lutPath) else {
+            print("Error: Could not parse LUT file at: \(lutPath)")
+            exit(1)
+        }
+
+        print("✓ Loaded \(lut.size)x\(lut.size)x\(lut.size) LUT")
+
+        // Create Metal processor
+        guard let metalProcessor = MetalLUTProcessor(lut: lut) else {
+            print("Error: Could not initialize Metal LUT processor")
+            exit(1)
+        }
+        processor = metalProcessor
+
+        print("✓ Metal GPU ready (Apple Silicon)")
+    } else {
+        print("✓ No LUT - preserving original color grading")
     }
-
-    print("✓ Loaded \(lut.size)x\(lut.size)x\(lut.size) LUT")
-
-    // Create Metal processor
-    guard let processor = MetalLUTProcessor(lut: lut) else {
-        print("Error: Could not initialize Metal LUT processor")
-        exit(1)
-    }
-
-    print("✓ Metal GPU ready (M4 Media Engine)")
 
     // Process video
     let inputURL = URL(fileURLWithPath: inputPath)
@@ -528,7 +546,11 @@ func main() {
         preserveAudio: preserveAudio
     )
 
-    print("Processing video with GPU-accelerated LUT...")
+    if processor != nil {
+        print("Processing video with GPU-accelerated LUT...")
+    } else {
+        print("Processing video (no LUT, preserving original color)...")
+    }
 
     var lastProgress = 0.0
     let success = videoProcessor.process { progress in
