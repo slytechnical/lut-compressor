@@ -12,6 +12,8 @@ default.metallib
 
 # Mac app bundle
 *.app/
+AppIcon.iconset/
+AppIcon.icns
 
 # Python cache
 __pycache__/

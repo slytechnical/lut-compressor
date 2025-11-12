@@ -16,6 +16,15 @@ rm -rf "$APP_NAME.app"
 mkdir -p "$APP_NAME.app/Contents/MacOS"
 mkdir -p "$APP_NAME.app/Contents/Resources"
 
+# Generate app icon if it doesn't exist
+if [ ! -f "AppIcon.icns" ]; then
+    echo "Generating app icon..."
+    swift generate_icon.swift
+fi
+
+# Copy app icon
+cp AppIcon.icns "$APP_NAME.app/Contents/Resources/"
+
 # Compile SwiftUI app
 swiftc -O \
     -parse-as-library \
@@ -49,6 +58,8 @@ cat > "$APP_NAME.app/Contents/Info.plist" << EOF
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHumanReadableCopyright</key>
