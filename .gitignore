@@ -4,9 +4,14 @@ output/
 
 # Compiled Metal GPU processor
 metal_lut_processor
+metal_lut_processor_slow
+metal_lut_processor_fast
 default.metallib
 *.air
 *.metallib
+
+# Mac app bundle
+*.app/
 
 # Python cache
 __pycache__/
