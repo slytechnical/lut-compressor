@@ -42,15 +42,15 @@ ffmpeg -encoders 2>/dev/null | grep hevc_videotoolbox
 ## Project Structure
 
 ```
-proxytest/
+lut-compressor/
 ├── compress.py           # Main compression script
-├── Sunset Hour.cube      # LUT file (must be in root directory)
+├── your-lut.cube         # Your LUT file (optional - place in root directory)
 ├── input/                # Place your video files here
-│   ├── PANA3653.MOV
-│   ├── PANA3654.MOV
+│   ├── video1.MOV
+│   ├── video2.MOV
 │   └── ...
 ├── output/               # Compressed files output here (auto-created)
-│   ├── PANA3653_compressed.MOV
+│   ├── video1_compressed.MOV
 │   └── ...
 └── README.md            # This file
 ```
@@ -58,7 +58,8 @@ proxytest/
 ## Setup
 
 1. **Clone or download** this project
-2. **Add your LUT file** to the root directory (default: `Sunset Hour.cube`)
+2. **(Optional) Add your LUT file** to the root directory (e.g., `your-lut.cube`)
+   - Or use `--lut none` to skip LUT and preserve original color grading
 3. **Create input directory** and add video files:
    ```bash
    mkdir input
@@ -87,7 +88,7 @@ Video Compression with LUT Application
 Hardware Encoding (Apple Silicon)
 ============================================================
 
-LUT file: Sunset Hour.cube
+LUT file: your-lut.cube
 Input directory: input
 Output directory: output
 
@@ -192,7 +193,7 @@ Edit `compress.py` to customize:
 # Line 14-16: Directory paths
 INPUT_DIR = Path("./input")
 OUTPUT_DIR = Path("./output")
-LUT_FILE = "Sunset Hour.cube"
+LUT_FILE = "your-lut.cube"  # Change to your LUT filename, or use --lut none
 
 # Line 186: VideoToolbox quality (0-100, lower = better quality, bigger files)
 vt_quality = 65  # Default: 65 (good balance)
@@ -223,7 +224,9 @@ elif pixel_count <= 5952 * 3968:  # 6K open gate
 ## Troubleshooting
 
 ### "LUT file not found"
-- Ensure `Sunset Hour.cube` is in the **root directory** (same level as `compress.py`)
+- Ensure your `.cube` LUT file is in the **root directory** (same level as `compress.py`)
+- Update the `LUT_FILE` variable in the script to match your LUT filename
+- Or use `--lut none` flag (GPU script) to skip LUT entirely
 - Check exact filename (case-sensitive)
 
 ### "No video files found"

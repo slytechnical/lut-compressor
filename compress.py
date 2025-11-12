@@ -15,7 +15,7 @@ from pathlib import Path
 # Configuration
 INPUT_DIR = Path("./input")
 OUTPUT_DIR = Path("./output")
-LUT_FILE = "Sunset Hour.cube"
+LUT_FILE = "your-lut.cube"  # Change to your LUT filename
 
 # Supported video extensions
 VIDEO_EXTENSIONS = {'.mov', '.mp4', '.mxf', '.MOV', '.MP4', '.MXF'}

@@ -18,7 +18,7 @@ from pathlib import Path
 # Default Configuration
 DEFAULT_INPUT_DIR = Path("./input")
 DEFAULT_OUTPUT_DIR = Path("./output")
-DEFAULT_LUT_FILE = "Sunset Hour.cube"
+DEFAULT_LUT_FILE = "your-lut.cube"  # Change to your LUT filename, or use --lut none
 METAL_PROCESSOR = "./metal_lut_processor"
 
 # Supported video extensions

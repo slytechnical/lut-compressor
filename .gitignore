@@ -18,3 +18,23 @@ AppIcon.icns
 # Python cache
 __pycache__/
 *.pyc
+
+# macOS system files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+
+# LUT files and test videos (users should provide their own)
+*.cube
+*.mov
+*.MOV
+*.mp4
+*.MP4
+*.mxf
+*.MXF
+
+# Keep Proxy directory structure but ignore contents
+Proxy/*
+!Proxy/.gitkeep
