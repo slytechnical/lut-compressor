@@ -22,6 +22,12 @@ struct ContentView: View {
     @State private var preserveAudio = false
     @State private var isDragging = false
 
+    // Remember last used directories independently
+    @AppStorage("lastVideoDirectory") private var lastVideoDirectory: String = ""
+    @AppStorage("lastLUTDirectory") private var lastLUTDirectory: String = ""
+    @AppStorage("lastOutputDirectory") private var lastOutputDirectory: String = ""
+    @AppStorage("lastSelectedLUT") private var lastSelectedLUT: String = ""
+
     var body: some View {
         VStack(spacing: 0) {
             // Header
@@ -308,6 +314,12 @@ struct ContentView: View {
         }
         .frame(width: 480)
         .background(Color(NSColor.windowBackgroundColor))
+        .onAppear {
+            // Load last selected LUT on startup
+            if !lastSelectedLUT.isEmpty, FileManager.default.fileExists(atPath: lastSelectedLUT) {
+                selectedLUT = URL(fileURLWithPath: lastSelectedLUT)
+            }
+        }
     }
 
     var canProcess: Bool {
@@ -354,6 +366,11 @@ struct ContentView: View {
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
         panel.message = "Select video files or folders to compress"
 
+        // Open at last used video directory
+        if !lastVideoDirectory.isEmpty, FileManager.default.fileExists(atPath: lastVideoDirectory) {
+            panel.directoryURL = URL(fileURLWithPath: lastVideoDirectory)
+        }
+
         if panel.runModal() == .OK {
             var videoURLs: [URL] = []
 
@@ -363,9 +380,12 @@ struct ContentView: View {
                     if isDirectory.boolValue {
                         // Scan directory for video files
                         videoURLs.append(contentsOf: findVideoFiles(in: url))
+                        // Save this directory for next time
+                        lastVideoDirectory = url.path
                     } else {
-                        // It's a file
+                        // It's a file - save parent directory
                         videoURLs.append(url)
+                        lastVideoDirectory = url.deletingLastPathComponent().path
                     }
                 }
             }
@@ -402,8 +422,16 @@ struct ContentView: View {
         panel.allowedContentTypes = [UTType(filenameExtension: "cube")!]
         panel.message = "Select LUT file (.cube)"
 
-        if panel.runModal() == .OK {
-            selectedLUT = panel.url
+        // Open at last used LUT directory
+        if !lastLUTDirectory.isEmpty, FileManager.default.fileExists(atPath: lastLUTDirectory) {
+            panel.directoryURL = URL(fileURLWithPath: lastLUTDirectory)
+        }
+
+        if panel.runModal() == .OK, let url = panel.url {
+            selectedLUT = url
+            // Save both the LUT file and directory for next time
+            lastSelectedLUT = url.path
+            lastLUTDirectory = url.deletingLastPathComponent().path
         }
     }
 
@@ -415,8 +443,15 @@ struct ContentView: View {
         panel.canCreateDirectories = true
         panel.message = "Choose output directory"
 
-        if panel.runModal() == .OK {
-            outputDirectory = panel.url
+        // Open at last used output directory
+        if !lastOutputDirectory.isEmpty, FileManager.default.fileExists(atPath: lastOutputDirectory) {
+            panel.directoryURL = URL(fileURLWithPath: lastOutputDirectory)
+        }
+
+        if panel.runModal() == .OK, let url = panel.url {
+            outputDirectory = url
+            // Save this directory for next time
+            lastOutputDirectory = url.path
         }
     }
 

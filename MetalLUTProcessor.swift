@@ -84,9 +84,42 @@ class MetalLUTProcessor {
         }
         self.commandQueue = commandQueue
 
-        // Load shader
-        guard let library = try? device.makeDefaultLibrary(bundle: Bundle.main) else {
+        // Load shader - try multiple locations
+        var library: MTLLibrary?
+
+        // First, try loading from the same directory as the executable
+        if let executablePath = Bundle.main.executablePath {
+            let executableDir = (executablePath as NSString).deletingLastPathComponent
+            let metallibPath = (executableDir as NSString).appendingPathComponent("default.metallib")
+
+            if FileManager.default.fileExists(atPath: metallibPath) {
+                library = try? device.makeLibrary(filepath: metallibPath)
+            }
+        }
+
+        // Fallback: try current directory (for standalone execution)
+        if library == nil {
+            let currentDirPath = FileManager.default.currentDirectoryPath + "/default.metallib"
+            if FileManager.default.fileExists(atPath: currentDirPath) {
+                library = try? device.makeLibrary(filepath: currentDirPath)
+            }
+        }
+
+        // Final fallback: try bundle's default library
+        if library == nil {
+            library = try? device.makeDefaultLibrary(bundle: Bundle.main)
+        }
+
+        guard let library = library else {
             print("Error: Could not create Metal library")
+            print("  Tried locations:")
+            if let executablePath = Bundle.main.executablePath {
+                let executableDir = (executablePath as NSString).deletingLastPathComponent
+                let metallibPath = (executableDir as NSString).appendingPathComponent("default.metallib")
+                print("    - \(metallibPath)")
+            }
+            print("    - \(FileManager.default.currentDirectoryPath)/default.metallib")
+            print("    - Bundle.main default library")
             return nil
         }
 
