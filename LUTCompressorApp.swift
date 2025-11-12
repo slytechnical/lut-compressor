@@ -233,7 +233,10 @@ struct ContentView: View {
 
                                 Button("Copy") {
                                     NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(processor.statusMessage, forType: .string)
+                                    let textToCopy = processor.hasError
+                                        ? (processor.fullErrorLog.isEmpty ? processor.statusMessage : processor.fullErrorLog)
+                                        : processor.statusMessage
+                                    NSPasteboard.general.setString(textToCopy, forType: .string)
                                 }
                                 .font(.caption)
                             }
@@ -245,9 +248,21 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
                             if processor.hasError {
-                                Text("💡 Tip: Open Console.app to see full output")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary.opacity(0.7))
+                                Divider()
+                                    .padding(.vertical, 4)
+
+                                DisclosureGroup("Show Full Error Log") {
+                                    ScrollView {
+                                        Text(processor.fullErrorLog.isEmpty ? "(No detailed log available)" : processor.fullErrorLog)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .textSelection(.enabled)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .frame(maxHeight: 200)
+                                    .background(Color.black.opacity(0.05))
+                                    .cornerRadius(4)
+                                }
+                                .font(.caption)
                             }
                         }
                         .padding(12)
@@ -345,11 +360,28 @@ class VideoProcessorManager: ObservableObject {
     @Published var currentFile: String = ""
     @Published var statusMessage: String = ""
     @Published var hasError: Bool = false
+    @Published var fullErrorLog: String = ""
+
+    func generateUniqueOutputURL(for inputURL: URL, in outputDirectory: URL) -> URL {
+        let baseName = inputURL.deletingPathExtension().lastPathComponent
+        let ext = inputURL.pathExtension
+        var outputURL = outputDirectory.appendingPathComponent("\(baseName)_compressed.\(ext)")
+
+        // If file exists, append increment
+        var increment = 1
+        while FileManager.default.fileExists(atPath: outputURL.path) {
+            outputURL = outputDirectory.appendingPathComponent("\(baseName)_compressed_\(increment).\(ext)")
+            increment += 1
+        }
+
+        return outputURL
+    }
 
     func processVideos(videos: [URL], lut: URL, outputDirectory: URL, customBitrate: Int?) {
         isProcessing = true
         hasError = false
         statusMessage = ""
+        progress = 0
 
         Task {
             for (index, video) in videos.enumerated() {
@@ -357,9 +389,7 @@ class VideoProcessorManager: ObservableObject {
                     currentFile = "Processing \(index + 1) of \(videos.count): \(video.lastPathComponent)"
                 }
 
-                let outputURL = outputDirectory.appendingPathComponent(
-                    video.deletingPathExtension().lastPathComponent + "_compressed." + video.pathExtension
-                )
+                let outputURL = generateUniqueOutputURL(for: video, in: outputDirectory)
 
                 // Get video info for bitrate calculation
                 let bitrate: Int
@@ -370,6 +400,7 @@ class VideoProcessorManager: ObservableObject {
                 }
 
                 // Call metal_lut_processor
+                // Note: runMetalProcessor will update self.progress during encoding (0-100%)
                 let success = await runMetalProcessor(
                     input: video,
                     output: outputURL,
@@ -380,14 +411,13 @@ class VideoProcessorManager: ObservableObject {
                 if !success {
                     await MainActor.run {
                         hasError = true
-                        statusMessage = "Failed to process \(video.lastPathComponent)"
+                        // Don't overwrite statusMessage - it was already set in runMetalProcessor
                     }
                     break
                 }
 
-                await MainActor.run {
-                    progress = Double(index + 1) / Double(videos.count)
-                }
+                // After each file completes, progress stays at file's completion level
+                // (runMetalProcessor sets it to 1.0 when done)
             }
 
             await MainActor.run {
@@ -410,11 +440,13 @@ class VideoProcessorManager: ObservableObject {
         let bundle = Bundle.main
         let processorPath: String
 
-        if let bundlePath = bundle.path(forResource: "metal_lut_processor", ofType: nil) {
-            processorPath = bundlePath
-            print("✓ Found processor in bundle: \(processorPath)")
+        // Construct path to MacOS directory where executables are stored
+        if let executablePath = bundle.executablePath {
+            let macosDir = (executablePath as NSString).deletingLastPathComponent
+            processorPath = (macosDir as NSString).appendingPathComponent("metal_lut_processor")
+            print("✓ Using processor in bundle: \(processorPath)")
         } else {
-            // Fallback to current directory
+            // Fallback to current directory (for development)
             processorPath = "./metal_lut_processor"
             print("⚠ Using fallback path: \(processorPath)")
         }
@@ -441,37 +473,95 @@ class VideoProcessorManager: ObservableObject {
         print("LUT: \(lut.path)")
         print("Bitrate: \(bitrate) Mbps")
 
+        let outputLock = NSLock()
+        let errorLock = NSLock()
+        var stdoutText = ""
+        var stderrText = ""
+
         do {
             try process.run()
 
-            // Read output in background
-            let outputData = outputPipe.fileHandleForReading.readDataToEndOfFile()
-            let errorData = errorPipe.fileHandleForReading.readDataToEndOfFile()
+            // Read output in real-time to capture progress
+            let outputHandle = outputPipe.fileHandleForReading
+            let errorHandle = errorPipe.fileHandleForReading
+
+            outputHandle.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.count > 0, let text = String(data: data, encoding: .utf8) {
+                    outputLock.lock()
+                    stdoutText += text
+                    outputLock.unlock()
+                    print(text, terminator: "")
+
+                    // Parse progress lines like "Progress: 42%"
+                    if let progressMatch = text.range(of: #"Progress: (\d+)%"#, options: .regularExpression) {
+                        let progressStr = text[progressMatch].replacingOccurrences(of: "Progress: ", with: "").replacingOccurrences(of: "%", with: "")
+                        if let progressInt = Int(progressStr) {
+                            Task { @MainActor in
+                                self.progress = Double(progressInt) / 100.0
+                            }
+                        }
+                    }
+                }
+            }
+
+            errorHandle.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.count > 0, let text = String(data: data, encoding: .utf8) {
+                    errorLock.lock()
+                    stderrText += text
+                    errorLock.unlock()
+                    print(text, terminator: "")
+                }
+            }
 
             process.waitUntilExit()
 
-            let output = String(data: outputData, encoding: .utf8) ?? ""
-            let errorOutput = String(data: errorData, encoding: .utf8) ?? ""
+            // Clean up handlers
+            outputHandle.readabilityHandler = nil
+            errorHandle.readabilityHandler = nil
 
             print("\n--- Process Output ---")
-            if !output.isEmpty {
-                print(output)
+            if !stdoutText.isEmpty {
+                print(stdoutText)
             }
 
-            if !errorOutput.isEmpty {
+            if !stderrText.isEmpty {
                 print("\n--- Process Errors ---")
-                print(errorOutput)
+                print(stderrText)
             }
 
             print("\nExit code: \(process.terminationStatus)")
             print("=== Metal Processor Finished ===\n")
 
-            if process.terminationStatus != 0 {
+            // Set progress to 100% on successful completion
+            if process.terminationStatus == 0 {
                 await MainActor.run {
-                    self.statusMessage = "Error: Exit code \(process.terminationStatus). Check Console.app for details."
-                    if !errorOutput.isEmpty {
-                        self.statusMessage += "\n\(errorOutput.prefix(200))"
-                    }
+                    self.progress = 1.0
+                }
+            }
+
+            if process.terminationStatus != 0 {
+                let fullLog = """
+                === Metal Processor Error ===
+                Command: \(processorPath)
+                Input: \(input.path)
+                Output: \(output.path)
+                LUT: \(lut.path)
+                Bitrate: \(bitrate) Mbps
+
+                Exit Code: \(process.terminationStatus)
+
+                --- Output ---
+                \(stdoutText.isEmpty ? "(empty)" : stdoutText)
+
+                --- Errors ---
+                \(stderrText.isEmpty ? "(empty)" : stderrText)
+                """
+
+                await MainActor.run {
+                    self.fullErrorLog = fullLog
+                    self.statusMessage = "Processing failed with exit code \(process.terminationStatus)"
                 }
                 return false
             }
@@ -479,7 +569,24 @@ class VideoProcessorManager: ObservableObject {
             return true
         } catch {
             print("❌ Error launching processor: \(error)")
+
+            let fullLog = """
+            === Failed to Launch Metal Processor ===
+            Command: \(processorPath)
+            Input: \(input.path)
+            Output: \(output.path)
+            LUT: \(lut.path)
+            Bitrate: \(bitrate) Mbps
+
+            Error: \(error.localizedDescription)
+
+            Details:
+            \(error)
+            """
+
             await MainActor.run {
+                self.hasError = true
+                self.fullErrorLog = fullLog
                 self.statusMessage = "Failed to launch processor: \(error.localizedDescription)"
             }
             return false

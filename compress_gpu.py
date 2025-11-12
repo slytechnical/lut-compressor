@@ -112,6 +112,20 @@ def get_video_info(video_path):
         print(f"Error getting video info: {e}")
         return None
 
+def generate_unique_output_path(input_path, output_dir):
+    """Generate a unique output filename, appending increments if file exists"""
+    base_name = input_path.stem
+    ext = input_path.suffix
+    output_path = output_dir / f"{base_name}_compressed{ext}"
+
+    # If file exists, append increment
+    increment = 1
+    while output_path.exists():
+        output_path = output_dir / f"{base_name}_compressed_{increment}{ext}"
+        increment += 1
+
+    return output_path
+
 def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_files=1, bitrate_override=None, resolution_override=None):
     """Compress video with GPU-accelerated LUT and hardware H.265 encoding"""
 
@@ -330,7 +344,7 @@ Examples:
     total_files = len(video_files)
 
     for idx, video_file in enumerate(video_files, start=1):
-        output_file = OUTPUT_DIR / f"{video_file.stem}_compressed{video_file.suffix}"
+        output_file = generate_unique_output_path(video_file, OUTPUT_DIR)
 
         if compress_video_gpu(
             video_file,
