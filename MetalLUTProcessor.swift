@@ -406,9 +406,16 @@ class VideoProcessor {
 
         dispatchGroup.wait()
 
+        // Finish writing synchronously
+        let finishGroup = DispatchGroup()
+        finishGroup.enter()
+
         writer.finishWriting {
             progressCallback(1.0)
+            finishGroup.leave()
         }
+
+        finishGroup.wait()
 
         return writer.status == .completed
     }
