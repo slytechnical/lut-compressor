@@ -251,12 +251,14 @@ class VideoProcessor {
     let outputURL: URL
     let lutProcessor: MetalLUTProcessor
     let targetBitrate: Int
+    let preserveAudio: Bool
 
-    init(inputURL: URL, outputURL: URL, lutProcessor: MetalLUTProcessor, targetBitrate: Int) {
+    init(inputURL: URL, outputURL: URL, lutProcessor: MetalLUTProcessor, targetBitrate: Int, preserveAudio: Bool = false) {
         self.inputURL = inputURL
         self.outputURL = outputURL
         self.lutProcessor = lutProcessor
         self.targetBitrate = targetBitrate
+        self.preserveAudio = preserveAudio
     }
 
     func process(progressCallback: @escaping (Double) -> Void) -> Bool {
@@ -284,9 +286,18 @@ class VideoProcessor {
         reader.add(videoOutput)
 
         // Add audio output if present
-        var audioOutput: AVAssetReaderTrackOutput?
-        if let audioTrack = audioTracks.first {
-            audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+        var audioOutput: AVAssetReaderOutput?
+        if audioTracks.count > 0 {
+            if preserveAudio && audioTracks.count > 1 {
+                // Use audio mix output to preserve all tracks
+                let audioMix = AVMutableAudioMix()
+                audioOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: nil)
+            } else {
+                // Use first track only (default for stereo downmix)
+                if let audioTrack = audioTracks.first {
+                    audioOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+                }
+            }
             if let output = audioOutput {
                 reader.add(output)
             }
@@ -333,10 +344,27 @@ class VideoProcessor {
         // Add audio writer input if audio present
         var audioWriterInput: AVAssetWriterInput?
         if audioTracks.count > 0 {
+            // Determine channel count based on audio mode
+            var channelCount = 2  // Default to stereo
+
+            if preserveAudio {
+                // Count total channels from all audio tracks
+                let totalChannels = audioTracks.reduce(0) { sum, track in
+                    let descriptions = track.formatDescriptions as! [CMFormatDescription]
+                    if let desc = descriptions.first {
+                        if let basic = CMAudioFormatDescriptionGetStreamBasicDescription(desc) {
+                            return sum + Int(basic.pointee.mChannelsPerFrame)
+                        }
+                    }
+                    return sum
+                }
+                channelCount = max(totalChannels, 2)  // At least stereo
+            }
+
             let audioSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: 48000,
-                AVNumberOfChannelsKey: 2,
+                AVNumberOfChannelsKey: channelCount,
                 AVEncoderBitRateKey: 256000
             ]
 
@@ -427,7 +455,7 @@ func main() {
     let args = CommandLine.arguments
 
     guard args.count >= 5 else {
-        print("Usage: MetalLUTProcessor <input.mov> <output.mov> <lut.cube> <bitrate_mbps>")
+        print("Usage: MetalLUTProcessor <input.mov> <output.mov> <lut.cube> <bitrate_mbps> [preserve|downmix]")
         exit(1)
     }
 
@@ -435,6 +463,8 @@ func main() {
     let outputPath = args[2]
     let lutPath = args[3]
     let bitrateMbps = Int(args[4]) ?? 50
+    let audioMode = args.count >= 6 ? args[5] : "downmix"
+    let preserveAudio = (audioMode == "preserve")
 
     // Parse LUT
     guard let lut = LUT3D(cubePath: lutPath) else {
@@ -461,7 +491,8 @@ func main() {
         inputURL: inputURL,
         outputURL: outputURL,
         lutProcessor: processor,
-        targetBitrate: targetBitrate
+        targetBitrate: targetBitrate,
+        preserveAudio: preserveAudio
     )
 
     print("Processing video with GPU-accelerated LUT...")

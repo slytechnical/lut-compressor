@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var outputDirectory: URL?
     @State private var customBitrate: String = ""
     @State private var useCustomBitrate = false
+    @State private var preserveAudio = false
     @State private var isDragging = false
 
     var body: some View {
@@ -169,6 +170,15 @@ struct ContentView: View {
                                 TextField("Bitrate", text: $customBitrate)
                                     .textFieldStyle(.roundedBorder)
                                 Text("Mbps")
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        Toggle(isOn: $preserveAudio) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Preserve All Audio Channels")
+                                Text("Default: Downmix to stereo for S5 IIx 4-channel audio")
+                                    .font(.caption2)
                                     .foregroundColor(.secondary)
                             }
                         }
@@ -347,7 +357,8 @@ struct ContentView: View {
             videos: selectedVideos,
             lut: lut,
             outputDirectory: output,
-            customBitrate: bitrate
+            customBitrate: bitrate,
+            preserveAudio: preserveAudio
         )
     }
 }
@@ -377,7 +388,7 @@ class VideoProcessorManager: ObservableObject {
         return outputURL
     }
 
-    func processVideos(videos: [URL], lut: URL, outputDirectory: URL, customBitrate: Int?) {
+    func processVideos(videos: [URL], lut: URL, outputDirectory: URL, customBitrate: Int?, preserveAudio: Bool = false) {
         isProcessing = true
         hasError = false
         statusMessage = ""
@@ -405,7 +416,8 @@ class VideoProcessorManager: ObservableObject {
                     input: video,
                     output: outputURL,
                     lut: lut,
-                    bitrate: bitrate
+                    bitrate: bitrate,
+                    preserveAudio: preserveAudio
                 )
 
                 if !success {
@@ -435,7 +447,7 @@ class VideoProcessorManager: ObservableObject {
         return 50
     }
 
-    func runMetalProcessor(input: URL, output: URL, lut: URL, bitrate: Int) async -> Bool {
+    func runMetalProcessor(input: URL, output: URL, lut: URL, bitrate: Int, preserveAudio: Bool = false) async -> Bool {
         // Get the path to the Metal processor inside the app bundle
         let bundle = Bundle.main
         let processorPath: String
@@ -457,7 +469,8 @@ class VideoProcessorManager: ObservableObject {
             input.path,
             output.path,
             lut.path,
-            String(bitrate)
+            String(bitrate),
+            preserveAudio ? "preserve" : "downmix"
         ]
 
         // Capture stdout and stderr

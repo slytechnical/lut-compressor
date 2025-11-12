@@ -9,6 +9,7 @@ import subprocess
 import json
 import sys
 import re
+import argparse
 from pathlib import Path
 
 # Configuration
@@ -142,7 +143,7 @@ def get_video_info(video_path):
         print(f"Error getting video info: {e}")
         return None
 
-def compress_video(input_path, output_path, lut_path, current_file=1, total_files=1):
+def compress_video(input_path, output_path, lut_path, current_file=1, total_files=1, preserve_audio=False):
     """Compress video with LUT applied using H.265 GPU acceleration"""
 
     print(f"\n{'='*60}")
@@ -199,7 +200,7 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
     # Handle audio encoding
     # S5 IIx records 4 mono streams (quadraphonic), but typically only first 2 have audio
     if info['has_audio']:
-        if info['audio_streams'] == 4 and info['audio_channels'] == 4:
+        if info['audio_streams'] == 4 and info['audio_channels'] == 4 and not preserve_audio:
             # S5 IIx quadraphonic: take first 2 streams and merge to stereo
             print(f"  Audio mode: Using first 2 channels (stereo) from 4-channel recording")
             cmd.extend([
@@ -211,7 +212,9 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
                 '-b:a', '256k'             # Good quality stereo
             ])
         else:
-            # Other configurations: encode all audio
+            # Other configurations: encode all audio (preserve original channels)
+            if preserve_audio and info['audio_streams'] == 4:
+                print(f"  Audio mode: Preserving all 4 channels from original recording")
             cmd.extend([
                 '-c:a', 'aac',
                 '-b:a', '256k'
@@ -345,7 +348,7 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
 
         # Apply same audio handling as hardware encoding
         if info['has_audio']:
-            if info['audio_streams'] == 4 and info['audio_channels'] == 4:
+            if info['audio_streams'] == 4 and info['audio_channels'] == 4 and not preserve_audio:
                 cmd_software.extend([
                     '-map', '0:v:0',
                     '-map', '0:a:0',
@@ -415,6 +418,15 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
 def main():
     """Main processing function"""
 
+    # Parse command-line arguments
+    parser = argparse.ArgumentParser(
+        description='Video compression with LUT application',
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument('--preserve-audio', action='store_true',
+                        help='Preserve all original audio channels instead of downmixing to stereo (default: downmix 4-channel to stereo)')
+    args = parser.parse_args()
+
     print("=" * 60)
     print("Panasonic S5 IIx Video Compression with LUT")
     print("=" * 60)
@@ -461,7 +473,7 @@ def main():
     for idx, video_file in enumerate(video_files, start=1):
         output_file = OUTPUT_DIR / f"{video_file.stem}_compressed{video_file.suffix}"
 
-        if compress_video(video_file, output_file, lut_path, current_file=idx, total_files=total_files):
+        if compress_video(video_file, output_file, lut_path, current_file=idx, total_files=total_files, preserve_audio=args.preserve_audio):
             success_count += 1
         else:
             failed_count += 1

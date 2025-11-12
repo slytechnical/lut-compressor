@@ -126,7 +126,7 @@ def generate_unique_output_path(input_path, output_dir):
 
     return output_path
 
-def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_files=1, bitrate_override=None, resolution_override=None):
+def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_files=1, bitrate_override=None, resolution_override=None, preserve_audio=False):
     """Compress video with GPU-accelerated LUT and hardware H.265 encoding"""
 
     print(f"\n{'='*60}")
@@ -177,7 +177,8 @@ def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_
         str(input_path),
         str(output_path),
         str(lut_path),
-        str(int(target_bitrate))
+        str(int(target_bitrate)),
+        "preserve" if preserve_audio else "downmix"
     ]
 
     try:
@@ -277,6 +278,8 @@ Examples:
                         help=f'Input directory path (default: {DEFAULT_INPUT_DIR})')
     parser.add_argument('--output', type=str, default=str(DEFAULT_OUTPUT_DIR),
                         help=f'Output directory path (default: {DEFAULT_OUTPUT_DIR})')
+    parser.add_argument('--preserve-audio', action='store_true',
+                        help='Preserve all original audio channels instead of downmixing to stereo (default: downmix 4-channel to stereo)')
 
     args = parser.parse_args()
 
@@ -353,7 +356,8 @@ Examples:
             current_file=idx,
             total_files=total_files,
             bitrate_override=bitrate_override,
-            resolution_override=resolution_override
+            resolution_override=resolution_override,
+            preserve_audio=args.preserve_audio
         ):
             success_count += 1
         else:
