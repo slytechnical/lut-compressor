@@ -72,27 +72,49 @@ struct ContentView: View {
                                     .foregroundColor(selectedVideos.isEmpty ? .secondary : .green)
 
                                 if selectedVideos.isEmpty {
-                                    Text("Drop video files here")
+                                    Text("Drop videos or folders here")
                                         .font(.headline)
                                     Text("or click to browse")
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                 } else {
-                                    Text("\(selectedVideos.count) file(s) selected")
-                                        .font(.headline)
-                                        .foregroundColor(.primary)
+                                    VStack(spacing: 8) {
+                                        HStack {
+                                            Text("\(selectedVideos.count) file(s) selected")
+                                                .font(.headline)
+                                                .foregroundColor(.primary)
 
-                                    ForEach(selectedVideos, id: \.self) { url in
-                                        Text(url.lastPathComponent)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                            .lineLimit(1)
+                                            Spacer()
+
+                                            Button(action: {
+                                                selectedVideos = []
+                                            }) {
+                                                Text("Clear")
+                                                    .font(.caption)
+                                                    .foregroundColor(.red)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+
+                                        ScrollView {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                ForEach(selectedVideos, id: \.self) { url in
+                                                    Text(url.lastPathComponent)
+                                                        .font(.caption)
+                                                        .foregroundColor(.secondary)
+                                                        .lineLimit(1)
+                                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                                }
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                        }
+                                        .frame(maxHeight: 80)
                                     }
                                 }
                             }
                             .padding()
                         }
-                        .frame(height: 140)
+                        .frame(minHeight: 140)
                         .onDrop(of: [.fileURL], isTargeted: $isDragging) { providers in
                             handleDrop(providers: providers)
                         }
@@ -295,12 +317,26 @@ struct ContentView: View {
     func handleDrop(providers: [NSItemProvider]) -> Bool {
         for provider in providers {
             _ = provider.loadObject(ofClass: URL.self) { url, error in
-                if let url = url, url.pathExtension.lowercased() == "mov" ||
-                   url.pathExtension.lowercased() == "mp4" ||
-                   url.pathExtension.lowercased() == "mxf" {
-                    DispatchQueue.main.async {
-                        if !selectedVideos.contains(url) {
-                            selectedVideos.append(url)
+                if let url = url {
+                    var isDirectory: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
+                        DispatchQueue.main.async {
+                            if isDirectory.boolValue {
+                                // Dropped a folder - scan for videos
+                                let foundVideos = self.findVideoFiles(in: url)
+                                for videoURL in foundVideos {
+                                    if !self.selectedVideos.contains(videoURL) {
+                                        self.selectedVideos.append(videoURL)
+                                    }
+                                }
+                            } else if url.pathExtension.lowercased() == "mov" ||
+                                      url.pathExtension.lowercased() == "mp4" ||
+                                      url.pathExtension.lowercased() == "mxf" {
+                                // Dropped a video file
+                                if !self.selectedVideos.contains(url) {
+                                    self.selectedVideos.append(url)
+                                }
+                            }
                         }
                     }
                 }
@@ -313,13 +349,50 @@ struct ContentView: View {
     func selectVideos() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
-        panel.message = "Select video files to compress"
+        panel.message = "Select video files or folders to compress"
 
         if panel.runModal() == .OK {
-            selectedVideos = panel.urls
+            var videoURLs: [URL] = []
+
+            for url in panel.urls {
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
+                    if isDirectory.boolValue {
+                        // Scan directory for video files
+                        videoURLs.append(contentsOf: findVideoFiles(in: url))
+                    } else {
+                        // It's a file
+                        videoURLs.append(url)
+                    }
+                }
+            }
+
+            selectedVideos = videoURLs
         }
+    }
+
+    func findVideoFiles(in directory: URL) -> [URL] {
+        let videoExtensions = ["mov", "mp4", "mxf", "MOV", "MP4", "MXF"]
+        var videoFiles: [URL] = []
+
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return videoFiles
+        }
+
+        for case let fileURL as URL in enumerator {
+            if videoExtensions.contains(fileURL.pathExtension) {
+                videoFiles.append(fileURL)
+            }
+        }
+
+        return videoFiles
     }
 
     func selectLUT() {
