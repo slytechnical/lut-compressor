@@ -180,15 +180,20 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
     print()
 
     # Construct ffmpeg command
-    # Using VideoToolbox for hardware acceleration on Mac
+    # Using VideoToolbox for hardware acceleration on Mac (M4)
+    # Note: VideoToolbox quality scale is 0-100 (lower = better quality)
+    # We'll calculate quality based on target bitrate expectations
+    vt_quality = 65  # Good balance of quality/size (50-70 range is typical)
+
     cmd = [
         'ffmpeg',
         '-i', str(input_path),
-        '-vf', f"lut3d='{lut_path}'",  # Apply LUT
-        '-c:v', 'hevc_videotoolbox',   # H.265 hardware encoding
-        '-b:v', f'{target_bitrate}M',  # Dynamic bitrate based on resolution/fps
-        '-tag:v', 'hvc1',               # Compatibility tag
-        '-pix_fmt', 'yuv420p',          # Standard pixel format
+        '-vf', f"lut3d='{lut_path}'",     # Apply LUT (CPU process, but feed to GPU encoder)
+        '-c:v', 'hevc_videotoolbox',      # H.265 hardware encoding on M4
+        '-q:v', str(vt_quality),          # Quality-based (better for VT than bitrate)
+        '-tag:v', 'hvc1',                  # Compatibility tag
+        '-allow_sw', '0',                  # Force hardware, fail if unavailable
+        '-realtime', '0',                  # Prioritize quality over speed
     ]
 
     # Handle audio encoding
@@ -221,7 +226,8 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
         str(output_path)
     ])
 
-    print(f"  Encoding with H.265 (VideoToolbox GPU acceleration)...")
+    print(f"  Encoding with H.265 using M4 Media Engine (VideoToolbox)...")
+    print(f"  Note: LUT application uses CPU, encoding uses GPU hardware")
     print()
 
     try:
@@ -270,10 +276,60 @@ def compress_video(input_path, output_path, lut_path, current_file=1, total_file
         return True
 
     except subprocess.CalledProcessError as e:
-        print(f"\n  [ERROR] FFmpeg failed")
+        print(f"\n  [WARNING] Hardware-only encoding failed, trying with software fallback allowed...")
 
-        # If VideoToolbox fails, try software encoding
-        print(f"  Retrying with software encoding (libx265)...")
+        # Try VideoToolbox again without forcing hardware-only
+        cmd_vt_sw = cmd.copy()
+        # Remove the '-allow_sw', '0' flags
+        try:
+            allow_sw_idx = cmd_vt_sw.index('-allow_sw')
+            cmd_vt_sw.pop(allow_sw_idx)  # Remove '-allow_sw'
+            cmd_vt_sw.pop(allow_sw_idx)  # Remove '0'
+        except (ValueError, IndexError):
+            pass
+
+        try:
+            process = subprocess.Popen(
+                cmd_vt_sw,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1
+            )
+
+            last_progress = 0
+            for line in process.stderr:
+                progress = parse_ffmpeg_progress(line, duration_seconds)
+                if progress is not None and progress > last_progress:
+                    last_progress = progress
+                    print_progress_bar(
+                        int(progress * 100),
+                        100,
+                        prefix='Encoding Progress:',
+                        suffix=f'{int(progress * 100)}%',
+                        length=40
+                    )
+
+            process.wait()
+
+            if process.returncode == 0:
+                print_progress_bar(100, 100, prefix='Encoding Progress:', suffix='100%', length=40)
+                print()
+
+                output_size = output_path.stat().st_size / (1024 * 1024)
+                input_size = input_path.stat().st_size / (1024 * 1024)
+                compression_ratio = (1 - output_size / input_size) * 100
+
+                print(f"  [SUCCESS] Output: {output_path.name}")
+                print(f"  Original size: {input_size:.1f} MB")
+                print(f"  Compressed size: {output_size:.1f} MB")
+                print(f"  Space saved: {compression_ratio:.1f}%")
+                return True
+        except:
+            pass
+
+        # If VideoToolbox still fails, try software encoding
+        print(f"\n  [WARNING] VideoToolbox failed, trying pure software encoding (libx265)...")
 
         cmd_software = [
             'ffmpeg',
