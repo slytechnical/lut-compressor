@@ -8,6 +8,15 @@ struct VideoSpec: Identifiable, Hashable {
     let fps: Double
 
     var displayName: String {
+        VideoSpec.makeKey(width: width, height: height, fps: fps)
+    }
+
+    var key: String {
+        displayName
+    }
+
+    // Static function to ensure consistent key generation
+    static func makeKey(width: Int, height: Int, fps: Double) -> String {
         let resolutionName: String
         if height >= 3968 {
             resolutionName = "6K"
@@ -19,11 +28,9 @@ struct VideoSpec: Identifiable, Hashable {
             resolutionName = "\(width)×\(height)"
         }
 
-        return "\(resolutionName) \(Int(fps))fps"
-    }
-
-    var key: String {
-        displayName
+        // Round fps to nearest integer for consistent matching
+        let roundedFps = Int(round(fps))
+        return "\(resolutionName) \(roundedFps)fps"
     }
 }
 
@@ -335,27 +342,47 @@ struct ContentView: View {
                         .padding(.vertical, 8)
 
                     // Process button
-                    Button(action: startProcessing) {
-                        HStack {
-                            if processor.isProcessing {
-                                ProgressView()
-                                    .scaleEffect(0.8)
-                                    .frame(width: 16, height: 16)
-                            } else {
-                                Image(systemName: "bolt.fill")
-                            }
+                    HStack(spacing: 12) {
+                        Button(action: startProcessing) {
+                            HStack {
+                                if processor.isProcessing {
+                                    ProgressView()
+                                        .scaleEffect(0.8)
+                                        .frame(width: 16, height: 16)
+                                } else {
+                                    Image(systemName: "bolt.fill")
+                                }
 
-                            Text(processor.isProcessing ? "Processing..." : "Compress Videos")
-                                .font(.headline)
+                                Text(processor.isProcessing ? "Processing..." : "Compress Videos")
+                                    .font(.headline)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(canProcess ? Color.blue : Color.gray.opacity(0.3))
+                            .foregroundColor(.white)
+                            .cornerRadius(12)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(canProcess ? Color.blue : Color.gray.opacity(0.3))
-                        .foregroundColor(.white)
-                        .cornerRadius(12)
+                        .buttonStyle(.plain)
+                        .disabled(!canProcess || processor.isProcessing)
+
+                        if processor.isProcessing {
+                            Button(action: {
+                                processor.cancelProcessing()
+                            }) {
+                                HStack {
+                                    Image(systemName: "xmark.circle.fill")
+                                    Text("Cancel")
+                                        .font(.headline)
+                                }
+                                .frame(width: 120)
+                                .padding()
+                                .background(Color.red)
+                                .foregroundColor(.white)
+                                .cornerRadius(12)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!canProcess || processor.isProcessing)
 
                     // Progress
                     if processor.isProcessing {
@@ -745,8 +772,15 @@ struct ContentView: View {
         // Convert custom bitrates from strings to integers
         var bitrateMap: [String: Int] = [:]
         for (key, value) in customBitrates {
-            if let bitrate = Int(value), !value.isEmpty {
+            let trimmed = value.trimmingCharacters(in: .whitespaces)
+
+            // Try direct integer conversion first
+            if let bitrate = Int(trimmed) {
                 bitrateMap[key] = bitrate
+            }
+            // If that fails, try parsing as float and rounding (handles "70.5" -> 70)
+            else if let floatValue = Double(trimmed) {
+                bitrateMap[key] = Int(round(floatValue))
             }
         }
 
@@ -770,6 +804,24 @@ class VideoProcessorManager: ObservableObject {
     @Published var hasError: Bool = false
     @Published var fullErrorLog: String = ""
 
+    private var isCancelled = false
+    private var currentProcess: Process?
+
+    func cancelProcessing() {
+        isCancelled = true
+
+        // Kill the current process if running
+        if let process = currentProcess, process.isRunning {
+            process.terminate()
+        }
+
+        Task { @MainActor in
+            statusMessage = "Cancelled by user"
+            hasError = true
+            isProcessing = false
+        }
+    }
+
     func generateUniqueOutputURL(for inputURL: URL, in outputDirectory: URL) -> URL {
         let baseName = inputURL.deletingPathExtension().lastPathComponent
         let ext = inputURL.pathExtension
@@ -790,9 +842,19 @@ class VideoProcessorManager: ObservableObject {
         hasError = false
         statusMessage = ""
         progress = 0
+        isCancelled = false
+        currentProcess = nil
 
         Task {
             for (index, video) in videos.enumerated() {
+                // Check for cancellation
+                if isCancelled {
+                    await MainActor.run {
+                        isProcessing = false
+                    }
+                    return
+                }
+
                 await MainActor.run {
                     currentFile = "Processing \(index + 1) of \(videos.count): \(video.lastPathComponent)"
                 }
@@ -802,10 +864,11 @@ class VideoProcessorManager: ObservableObject {
                 // Get video info for bitrate calculation
                 let bitrate: Int
                 if let videoInfo = await getVideoInfo(for: video) {
-                    // Create spec key from video info
-                    let spec = VideoSpec(width: videoInfo.width, height: videoInfo.height, fps: videoInfo.fps)
+                    // Create spec key directly from video info using the static function
+                    let specKey = VideoSpec.makeKey(width: videoInfo.width, height: videoInfo.height, fps: videoInfo.fps)
+
                     // Check for custom bitrate for this spec
-                    if let custom = customBitrates[spec.key] {
+                    if let custom = customBitrates[specKey] {
                         bitrate = custom
                     } else {
                         bitrate = await calculateBitrate(for: video)
@@ -847,8 +910,29 @@ class VideoProcessorManager: ObservableObject {
 
     func getVideoInfo(for video: URL) async -> (width: Int, height: Int, fps: Double)? {
         return await withCheckedContinuation { continuation in
+            // Try multiple common ffprobe locations
+            let possiblePaths = [
+                "/opt/homebrew/bin/ffprobe",  // Apple Silicon Homebrew
+                "/usr/local/bin/ffprobe",      // Intel Homebrew
+                "/usr/bin/ffprobe"             // System location
+            ]
+
+            var ffprobePath: String?
+            for path in possiblePaths {
+                if FileManager.default.fileExists(atPath: path) {
+                    ffprobePath = path
+                    break
+                }
+            }
+
+            guard let ffprobe = ffprobePath else {
+                print("Error: ffprobe not found in VideoProcessorManager")
+                continuation.resume(returning: nil)
+                return
+            }
+
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/ffprobe")
+            process.executableURL = URL(fileURLWithPath: ffprobe)
             process.arguments = [
                 "-v", "quiet",
                 "-print_format", "json",
@@ -884,6 +968,7 @@ class VideoProcessorManager: ObservableObject {
                         }
                     }
 
+                    print("VideoProcessorManager getVideoInfo: \(video.lastPathComponent) - \(width)x\(height) @ \(fps)fps")
                     continuation.resume(returning: (width, height, fps))
                     return
                 }
@@ -948,6 +1033,11 @@ class VideoProcessorManager: ObservableObject {
         do {
             try process.run()
 
+            // Store process reference for cancellation
+            await MainActor.run {
+                self.currentProcess = process
+            }
+
             // Read output in real-time to capture progress
             let outputHandle = outputPipe.fileHandleForReading
             let errorHandle = errorPipe.fileHandleForReading
@@ -983,6 +1073,11 @@ class VideoProcessorManager: ObservableObject {
             }
 
             process.waitUntilExit()
+
+            // Clear process reference
+            await MainActor.run {
+                self.currentProcess = nil
+            }
 
             // Clean up handlers
             outputHandle.readabilityHandler = nil
