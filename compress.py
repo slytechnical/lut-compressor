@@ -94,6 +94,9 @@ def get_video_info(video_path):
         frame_rate_str = video_stream.get('r_frame_rate', '30/1')
         fps = parse_frame_rate(frame_rate_str)
 
+        # Count total audio channels
+        total_channels = sum(stream.get('channels', 0) for stream in audio_streams)
+
         info = {
             'width': video_stream.get('width'),
             'height': video_stream.get('height'),
@@ -104,6 +107,8 @@ def get_video_info(video_path):
             'bit_rate': video_stream.get('bit_rate', 'N/A'),
             'duration': data['format'].get('duration', 'N/A'),
             'has_audio': len(audio_streams) > 0,
+            'audio_streams': len(audio_streams),
+            'audio_channels': total_channels,
             'color_space': video_stream.get('color_space', 'unknown'),
             'color_primaries': video_stream.get('color_primaries', 'unknown'),
             'color_transfer': video_stream.get('color_transfer', 'unknown')
@@ -133,6 +138,13 @@ def compress_video(input_path, output_path, lut_path):
     print(f"  Frame Rate: {info['frame_rate']} ({info['fps']:.2f} fps)")
     print(f"  Duration: {info['duration']}s")
     print(f"  Color Space: {info['color_space']}")
+
+    # Display audio info
+    if info['has_audio']:
+        print(f"  Audio: {info['audio_streams']} stream(s), {info['audio_channels']} channel(s) total")
+    else:
+        print(f"  Audio: None")
+
     print(f"  Target Bitrate: {target_bitrate} Mbps")
 
     # Construct ffmpeg command
@@ -147,9 +159,26 @@ def compress_video(input_path, output_path, lut_path):
         '-pix_fmt', 'yuv420p',          # Standard pixel format
     ]
 
-    # Copy audio streams without re-encoding
+    # Handle audio encoding
+    # S5 IIx records 4 mono streams (quadraphonic), but typically only first 2 have audio
     if info['has_audio']:
-        cmd.extend(['-c:a', 'aac', '-b:a', '192k'])
+        if info['audio_streams'] == 4 and info['audio_channels'] == 4:
+            # S5 IIx quadraphonic: take first 2 streams and merge to stereo
+            print(f"  Audio mode: Using first 2 channels (stereo) from 4-channel recording")
+            cmd.extend([
+                '-map', '0:v:0',           # Map video
+                '-map', '0:a:0',           # Map first audio stream
+                '-map', '0:a:1',           # Map second audio stream
+                '-ac', '2',                # Output 2 channels (stereo)
+                '-c:a', 'aac',             # AAC codec
+                '-b:a', '256k'             # Good quality stereo
+            ])
+        else:
+            # Other configurations: encode all audio
+            cmd.extend([
+                '-c:a', 'aac',
+                '-b:a', '256k'
+            ])
     else:
         cmd.extend(['-an'])
 
@@ -201,8 +230,19 @@ def compress_video(input_path, output_path, lut_path):
             '-pix_fmt', 'yuv420p',
         ]
 
+        # Apply same audio handling as hardware encoding
         if info['has_audio']:
-            cmd_software.extend(['-c:a', 'aac', '-b:a', '192k'])
+            if info['audio_streams'] == 4 and info['audio_channels'] == 4:
+                cmd_software.extend([
+                    '-map', '0:v:0',
+                    '-map', '0:a:0',
+                    '-map', '0:a:1',
+                    '-ac', '2',
+                    '-c:a', 'aac',
+                    '-b:a', '256k'
+                ])
+            else:
+                cmd_software.extend(['-c:a', 'aac', '-b:a', '256k'])
         else:
             cmd_software.extend(['-an'])
 
