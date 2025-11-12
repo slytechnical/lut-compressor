@@ -12,12 +12,13 @@ import subprocess
 import json
 import sys
 import re
+import argparse
 from pathlib import Path
 
-# Configuration
-INPUT_DIR = Path("./input")
-OUTPUT_DIR = Path("./output")
-LUT_FILE = "Sunset Hour.cube"
+# Default Configuration
+DEFAULT_INPUT_DIR = Path("./input")
+DEFAULT_OUTPUT_DIR = Path("./output")
+DEFAULT_LUT_FILE = "Sunset Hour.cube"
 METAL_PROCESSOR = "./metal_lut_processor"
 
 # Supported video extensions
@@ -111,7 +112,7 @@ def get_video_info(video_path):
         print(f"Error getting video info: {e}")
         return None
 
-def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_files=1):
+def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_files=1, bitrate_override=None, resolution_override=None):
     """Compress video with GPU-accelerated LUT and hardware H.265 encoding"""
 
     print(f"\n{'='*60}")
@@ -124,8 +125,12 @@ def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_
         print(f"  [ERROR] Could not read video info")
         return False
 
-    # Calculate optimal bitrate
-    target_bitrate = calculate_target_bitrate(info['width'], info['height'], info['fps'])
+    # Calculate optimal bitrate or use override
+    if bitrate_override:
+        target_bitrate = bitrate_override
+        print(f"  Using custom bitrate: {target_bitrate} Mbps")
+    else:
+        target_bitrate = calculate_target_bitrate(info['width'], info['height'], info['fps'])
 
     try:
         duration_seconds = float(info['duration'])
@@ -136,10 +141,21 @@ def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_
     print(f"  Codec: {info['codec']}")
     print(f"  Frame Rate: {info['frame_rate']} ({info['fps']:.2f} fps)")
     print(f"  Duration: {duration_seconds:.1f}s")
-    print(f"  Target Bitrate: {target_bitrate} Mbps")
+    if not bitrate_override:
+        print(f"  Target Bitrate: {target_bitrate} Mbps (calculated)")
+    else:
+        print(f"  Target Bitrate: {target_bitrate} Mbps (custom)")
+
+    if resolution_override:
+        print(f"  Output Resolution: {resolution_override} (custom)")
+
     print()
     print(f"  🚀 Processing with GPU-accelerated LUT (Metal + M4 Media Engine)")
     print()
+
+    # Note: Resolution override would require modifying the Metal processor
+    # For now, it always uses source resolution
+    # TODO: Add resolution scaling support to Metal processor
 
     # Build command for Metal LUT processor
     cmd = [
@@ -214,6 +230,49 @@ def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_
 def main():
     """Main processing function"""
 
+    # Parse command-line arguments
+    parser = argparse.ArgumentParser(
+        description='GPU-accelerated video compression with LUT application',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  # Basic usage (use defaults)
+  python3 compress_gpu.py
+
+  # Custom LUT file
+  python3 compress_gpu.py --lut "My Custom.cube"
+
+  # Custom bitrate (25 Mbps)
+  python3 compress_gpu.py --bitrate 25
+
+  # Custom input/output directories
+  python3 compress_gpu.py --input ~/Videos/raw --output ~/Videos/compressed
+
+  # Combine options
+  python3 compress_gpu.py --lut "Film.cube" --bitrate 30 --input ./footage
+        """
+    )
+
+    parser.add_argument('--lut', type=str, default=DEFAULT_LUT_FILE,
+                        help=f'Path to LUT file (default: {DEFAULT_LUT_FILE})')
+    parser.add_argument('--bitrate', type=int, default=None,
+                        help='Override bitrate in Mbps (default: auto-calculated based on resolution)')
+    parser.add_argument('--resolution', type=str, default=None,
+                        help='Output resolution like "1920x1080" (default: source resolution) [NOT YET IMPLEMENTED]')
+    parser.add_argument('--input', type=str, default=str(DEFAULT_INPUT_DIR),
+                        help=f'Input directory path (default: {DEFAULT_INPUT_DIR})')
+    parser.add_argument('--output', type=str, default=str(DEFAULT_OUTPUT_DIR),
+                        help=f'Output directory path (default: {DEFAULT_OUTPUT_DIR})')
+
+    args = parser.parse_args()
+
+    # Use arguments or defaults
+    INPUT_DIR = Path(args.input)
+    OUTPUT_DIR = Path(args.output)
+    LUT_FILE = args.lut
+    bitrate_override = args.bitrate
+    resolution_override = args.resolution
+
     print("=" * 60)
     print("Panasonic S5 IIx GPU-Accelerated Video Compression")
     print("Metal Shaders + M4 Media Engine")
@@ -233,16 +292,20 @@ def main():
         print(f"  mkdir {INPUT_DIR}")
         sys.exit(1)
 
-    # Check if LUT file exists (in root directory)
+    # Check if LUT file exists
     lut_path = Path(LUT_FILE)
     if not lut_path.exists():
         print(f"[ERROR] LUT file not found: {LUT_FILE}")
-        print(f"Make sure '{LUT_FILE}' is in the same directory as this script")
+        print(f"Make sure '{LUT_FILE}' exists")
         sys.exit(1)
 
     print(f"\n✓ LUT file: {LUT_FILE}")
     print(f"✓ Input directory: {INPUT_DIR}")
     print(f"✓ GPU processor: {METAL_PROCESSOR}")
+    if bitrate_override:
+        print(f"✓ Custom bitrate: {bitrate_override} Mbps")
+    if resolution_override:
+        print(f"⚠ Resolution override not yet implemented: {resolution_override}")
 
     # Create output directory
     OUTPUT_DIR.mkdir(exist_ok=True)
@@ -269,7 +332,15 @@ def main():
     for idx, video_file in enumerate(video_files, start=1):
         output_file = OUTPUT_DIR / f"{video_file.stem}_compressed{video_file.suffix}"
 
-        if compress_video_gpu(video_file, output_file, lut_path, current_file=idx, total_files=total_files):
+        if compress_video_gpu(
+            video_file,
+            output_file,
+            lut_path,
+            current_file=idx,
+            total_files=total_files,
+            bitrate_override=bitrate_override,
+            resolution_override=resolution_override
+        ):
             success_count += 1
         else:
             failed_count += 1
