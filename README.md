@@ -1,3 +1,14 @@
+At the top here is the only thing written by me. The rest of this was vibe coded
+
+This is a mac app utility to compress vlog video files while slapping a lut on them
+
+It has only been tested by me with a macbook pro m4 pro with panasonic vlog files
+
+I will not
+- maintain this
+- support it in any way
+- be to blame if it causes problems with your files or system
+
 # Video Compression Tool with LUT Support
 
 Python scripts and native Mac app for batch compressing video footage with optional LUT application and hardware-accelerated H.265 encoding on Apple Silicon.
