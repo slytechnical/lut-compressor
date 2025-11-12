@@ -8,6 +8,7 @@ import os
 import subprocess
 import json
 import sys
+import re
 from pathlib import Path
 
 # Configuration
@@ -27,6 +28,28 @@ def parse_frame_rate(frame_rate_str):
         return float(frame_rate_str)
     except (ValueError, ZeroDivisionError):
         return 30.0  # Default fallback
+
+def print_progress_bar(iteration, total, prefix='', suffix='', length=40, fill='█'):
+    """Print a progress bar to the console"""
+    percent = 100 * (iteration / float(total))
+    filled_length = int(length * iteration // total)
+    bar = fill * filled_length + '-' * (length - filled_length)
+    print(f'\r{prefix} |{bar}| {percent:.1f}% {suffix}', end='', flush=True)
+    if iteration == total:
+        print()
+
+def parse_ffmpeg_progress(line, duration_seconds):
+    """Parse ffmpeg stderr output for progress information"""
+    # Look for time progress in format: time=00:01:23.45
+    time_match = re.search(r'time=(\d{2}):(\d{2}):(\d{2}\.\d{2})', line)
+    if time_match and duration_seconds > 0:
+        hours = int(time_match.group(1))
+        minutes = int(time_match.group(2))
+        seconds = float(time_match.group(3))
+        current_time = hours * 3600 + minutes * 60 + seconds
+        progress = min(current_time / duration_seconds, 1.0)
+        return progress
+    return None
 
 def calculate_target_bitrate(width, height, fps):
     """
@@ -119,10 +142,12 @@ def get_video_info(video_path):
         print(f"Error getting video info: {e}")
         return None
 
-def compress_video(input_path, output_path, lut_path):
+def compress_video(input_path, output_path, lut_path, current_file=1, total_files=1):
     """Compress video with LUT applied using H.265 GPU acceleration"""
 
-    print(f"\nProcessing: {input_path.name}")
+    print(f"\n{'='*60}")
+    print(f"File {current_file} of {total_files}: {input_path.name}")
+    print(f"{'='*60}")
 
     # Get video info
     info = get_video_info(input_path)
@@ -133,10 +158,16 @@ def compress_video(input_path, output_path, lut_path):
     # Calculate optimal bitrate
     target_bitrate = calculate_target_bitrate(info['width'], info['height'], info['fps'])
 
+    # Parse duration to float
+    try:
+        duration_seconds = float(info['duration'])
+    except (ValueError, TypeError):
+        duration_seconds = 0
+
     print(f"  Resolution: {info['width']}x{info['height']}")
     print(f"  Codec: {info['codec']}")
     print(f"  Frame Rate: {info['frame_rate']} ({info['fps']:.2f} fps)")
-    print(f"  Duration: {info['duration']}s")
+    print(f"  Duration: {duration_seconds:.1f}s")
     print(f"  Color Space: {info['color_space']}")
 
     # Display audio info
@@ -146,6 +177,7 @@ def compress_video(input_path, output_path, lut_path):
         print(f"  Audio: None")
 
     print(f"  Target Bitrate: {target_bitrate} Mbps")
+    print()
 
     # Construct ffmpeg command
     # Using VideoToolbox for hardware acceleration on Mac
@@ -190,15 +222,40 @@ def compress_video(input_path, output_path, lut_path):
     ])
 
     print(f"  Encoding with H.265 (VideoToolbox GPU acceleration)...")
+    print()
 
     try:
-        # Run ffmpeg
-        result = subprocess.run(
+        # Run ffmpeg with progress monitoring
+        process = subprocess.Popen(
             cmd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            check=True
+            bufsize=1
         )
+
+        # Monitor progress
+        last_progress = 0
+        for line in process.stderr:
+            progress = parse_ffmpeg_progress(line, duration_seconds)
+            if progress is not None and progress > last_progress:
+                last_progress = progress
+                print_progress_bar(
+                    int(progress * 100),
+                    100,
+                    prefix='Encoding Progress:',
+                    suffix=f'{int(progress * 100)}%',
+                    length=40
+                )
+
+        process.wait()
+
+        if process.returncode != 0:
+            raise subprocess.CalledProcessError(process.returncode, cmd)
+
+        # Complete progress bar
+        print_progress_bar(100, 100, prefix='Encoding Progress:', suffix='100%', length=40)
+        print()
 
         # Get output file size
         output_size = output_path.stat().st_size / (1024 * 1024)  # MB
@@ -213,7 +270,7 @@ def compress_video(input_path, output_path, lut_path):
         return True
 
     except subprocess.CalledProcessError as e:
-        print(f"  [ERROR] FFmpeg failed: {e.stderr}")
+        print(f"\n  [ERROR] FFmpeg failed")
 
         # If VideoToolbox fails, try software encoding
         print(f"  Retrying with software encoding (libx265)...")
@@ -253,7 +310,38 @@ def compress_video(input_path, output_path, lut_path):
         ])
 
         try:
-            subprocess.run(cmd_software, capture_output=True, text=True, check=True)
+            # Run software encoding with progress monitoring
+            process = subprocess.Popen(
+                cmd_software,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1
+            )
+
+            # Monitor progress
+            last_progress = 0
+            for line in process.stderr:
+                progress = parse_ffmpeg_progress(line, duration_seconds)
+                if progress is not None and progress > last_progress:
+                    last_progress = progress
+                    print_progress_bar(
+                        int(progress * 100),
+                        100,
+                        prefix='Encoding Progress:',
+                        suffix=f'{int(progress * 100)}%',
+                        length=40
+                    )
+
+            process.wait()
+
+            if process.returncode != 0:
+                raise subprocess.CalledProcessError(process.returncode, cmd_software)
+
+            # Complete progress bar
+            print_progress_bar(100, 100, prefix='Encoding Progress:', suffix='100%', length=40)
+            print()
+
             output_size = output_path.stat().st_size / (1024 * 1024)
             input_size = input_path.stat().st_size / (1024 * 1024)
             compression_ratio = (1 - output_size / input_size) * 100
@@ -265,7 +353,7 @@ def compress_video(input_path, output_path, lut_path):
             return True
 
         except subprocess.CalledProcessError as e2:
-            print(f"  [ERROR] Software encoding also failed: {e2.stderr}")
+            print(f"\n  [ERROR] Software encoding also failed")
             return False
 
 def main():
@@ -312,14 +400,20 @@ def main():
     # Process each video
     success_count = 0
     failed_count = 0
+    total_files = len(video_files)
 
-    for video_file in video_files:
+    for idx, video_file in enumerate(video_files, start=1):
         output_file = OUTPUT_DIR / f"{video_file.stem}_compressed{video_file.suffix}"
 
-        if compress_video(video_file, output_file, lut_path):
+        if compress_video(video_file, output_file, lut_path, current_file=idx, total_files=total_files):
             success_count += 1
         else:
             failed_count += 1
+
+    # Show completed overall progress
+    print()
+    print_progress_bar(total_files, total_files, prefix='Overall Progress:', suffix='Complete!', length=40)
+    print()
 
     # Summary
     print("\n" + "=" * 60)
