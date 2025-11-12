@@ -1,3 +1,13 @@
 # Video input/output directories
 input/
 output/
+
+# Compiled Metal GPU processor
+metal_lut_processor
+default.metallib
+*.air
+*.metallib
+
+# Python cache
+__pycache__/
+*.pyc
