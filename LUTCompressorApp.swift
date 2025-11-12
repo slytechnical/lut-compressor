@@ -1,6 +1,32 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct VideoSpec: Identifiable, Hashable {
+    let id = UUID()
+    let width: Int
+    let height: Int
+    let fps: Double
+
+    var displayName: String {
+        let resolutionName: String
+        if height >= 3968 {
+            resolutionName = "6K"
+        } else if height >= 2160 {
+            resolutionName = "4K"
+        } else if height >= 1080 {
+            resolutionName = "1080p"
+        } else {
+            resolutionName = "\(width)×\(height)"
+        }
+
+        return "\(resolutionName) \(Int(fps))fps"
+    }
+
+    var key: String {
+        displayName
+    }
+}
+
 @main
 struct LUTCompressorApp: App {
     var body: some Scene {
@@ -17,10 +43,14 @@ struct ContentView: View {
     @State private var selectedLUT: URL?
     @State private var selectedVideos: [URL] = []
     @State private var outputDirectory: URL?
-    @State private var customBitrate: String = ""
-    @State private var useCustomBitrate = false
+    @State private var inputDirectory: URL? // Track source directory for videos
     @State private var preserveAudio = false
+    @State private var includeSubdirectories = false
     @State private var isDragging = false
+
+    // Track detected video specs and custom bitrates
+    @State private var detectedSpecs: [VideoSpec] = []
+    @State private var customBitrates: [String: String] = [:] // "6K 24fps" -> bitrate string
 
     // Remember last used directories independently
     @AppStorage("lastVideoDirectory") private var lastVideoDirectory: String = ""
@@ -57,9 +87,36 @@ struct ContentView: View {
                 VStack(spacing: 20) {
                     // Video drop zone
                     VStack(spacing: 12) {
-                        Text("VIDEO FILES")
-                            .font(.caption.bold())
-                            .foregroundColor(.secondary)
+                        HStack {
+                            Text("VIDEO FILES")
+                                .font(.caption.bold())
+                                .foregroundColor(.secondary)
+
+                            Spacer()
+
+                            // Quick action buttons
+                            if inputDirectory != nil {
+                                Button(action: openInputDirectory) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "folder.badge.gearshape")
+                                        Text("Open")
+                                    }
+                                    .font(.caption)
+                                    .foregroundColor(.blue)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button(action: createCompressedOutputDirectory) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "plus.square.on.square")
+                                        Text("Output Here")
+                                    }
+                                    .font(.caption)
+                                    .foregroundColor(.green)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
 
                         ZStack {
                             RoundedRectangle(cornerRadius: 12)
@@ -94,6 +151,9 @@ struct ContentView: View {
 
                                             Button(action: {
                                                 selectedVideos = []
+                                                inputDirectory = nil
+                                                detectedSpecs = []
+                                                customBitrates = [:]
                                             }) {
                                                 Text("Clear")
                                                     .font(.caption)
@@ -131,9 +191,25 @@ struct ContentView: View {
 
                     // LUT selection
                     VStack(spacing: 12) {
-                        Text("LUT FILE")
-                            .font(.caption.bold())
-                            .foregroundColor(.secondary)
+                        HStack {
+                            Text("LUT FILE")
+                                .font(.caption.bold())
+                                .foregroundColor(.secondary)
+
+                            Spacer()
+
+                            if selectedLUT != nil {
+                                Button(action: openLUTDirectory) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "folder.badge.gearshape")
+                                        Text("Open")
+                                    }
+                                    .font(.caption)
+                                    .foregroundColor(.blue)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
 
                         Button(action: selectLUT) {
                             HStack {
@@ -158,9 +234,25 @@ struct ContentView: View {
 
                     // Output directory
                     VStack(spacing: 12) {
-                        Text("OUTPUT")
-                            .font(.caption.bold())
-                            .foregroundColor(.secondary)
+                        HStack {
+                            Text("OUTPUT")
+                                .font(.caption.bold())
+                                .foregroundColor(.secondary)
+
+                            Spacer()
+
+                            if outputDirectory != nil {
+                                Button(action: openOutputDirectory) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "folder.badge.gearshape")
+                                        Text("Open")
+                                    }
+                                    .font(.caption)
+                                    .foregroundColor(.blue)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
 
                         Button(action: selectOutputDirectory) {
                             HStack {
@@ -189,15 +281,42 @@ struct ContentView: View {
                             .font(.caption.bold())
                             .foregroundColor(.secondary)
 
-                        Toggle(isOn: $useCustomBitrate) {
-                            Text("Custom Bitrate")
+                        // Dynamic bitrate inputs based on detected video specs
+                        if !detectedSpecs.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Bitrate Overrides (Optional)")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+
+                                ForEach(detectedSpecs) { spec in
+                                    HStack {
+                                        Text(spec.displayName)
+                                            .font(.caption)
+                                            .frame(width: 80, alignment: .leading)
+
+                                        TextField("Auto", text: Binding(
+                                            get: { customBitrates[spec.key] ?? "" },
+                                            set: { customBitrates[spec.key] = $0 }
+                                        ))
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 60)
+
+                                        Text("Mbps")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+
+                                        Spacer()
+                                    }
+                                }
+                            }
+                            .padding(.vertical, 4)
                         }
 
-                        if useCustomBitrate {
-                            HStack {
-                                TextField("Bitrate", text: $customBitrate)
-                                    .textFieldStyle(.roundedBorder)
-                                Text("Mbps")
+                        Toggle(isOn: $includeSubdirectories) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Include Subdirectories")
+                                Text("Scan folders recursively for videos")
+                                    .font(.caption2)
                                     .foregroundColor(.secondary)
                             }
                         }
@@ -327,6 +446,8 @@ struct ContentView: View {
     }
 
     func handleDrop(providers: [NSItemProvider]) -> Bool {
+        var droppedVideos: [URL] = []
+
         for provider in providers {
             _ = provider.loadObject(ofClass: URL.self) { url, error in
                 if let url = url {
@@ -335,19 +456,30 @@ struct ContentView: View {
                         DispatchQueue.main.async {
                             if isDirectory.boolValue {
                                 // Dropped a folder - scan for videos
-                                let foundVideos = self.findVideoFiles(in: url)
+                                let foundVideos = self.findVideoFiles(in: url, includeSubdirectories: self.includeSubdirectories)
                                 for videoURL in foundVideos {
                                     if !self.selectedVideos.contains(videoURL) {
                                         self.selectedVideos.append(videoURL)
+                                        droppedVideos.append(videoURL)
                                     }
                                 }
+                                // Track input directory
+                                self.inputDirectory = url
                             } else if url.pathExtension.lowercased() == "mov" ||
                                       url.pathExtension.lowercased() == "mp4" ||
                                       url.pathExtension.lowercased() == "mxf" {
                                 // Dropped a video file
                                 if !self.selectedVideos.contains(url) {
                                     self.selectedVideos.append(url)
+                                    droppedVideos.append(url)
                                 }
+                                // Track parent directory
+                                self.inputDirectory = url.deletingLastPathComponent()
+                            }
+
+                            // Detect specs after adding videos
+                            if !droppedVideos.isEmpty {
+                                self.detectVideoSpecs(from: self.selectedVideos)
                             }
                         }
                     }
@@ -373,42 +505,161 @@ struct ContentView: View {
 
         if panel.runModal() == .OK {
             var videoURLs: [URL] = []
+            var sourceDirectory: URL?
 
             for url in panel.urls {
                 var isDirectory: ObjCBool = false
                 if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
                     if isDirectory.boolValue {
                         // Scan directory for video files
-                        videoURLs.append(contentsOf: findVideoFiles(in: url))
+                        videoURLs.append(contentsOf: findVideoFiles(in: url, includeSubdirectories: includeSubdirectories))
                         // Save this directory for next time
                         lastVideoDirectory = url.path
+                        sourceDirectory = url
                     } else {
                         // It's a file - save parent directory
                         videoURLs.append(url)
-                        lastVideoDirectory = url.deletingLastPathComponent().path
+                        let parentDir = url.deletingLastPathComponent()
+                        lastVideoDirectory = parentDir.path
+                        sourceDirectory = parentDir
                     }
                 }
             }
 
             selectedVideos = videoURLs
+            inputDirectory = sourceDirectory
+
+            // Detect video specs for bitrate inputs
+            detectVideoSpecs(from: videoURLs)
         }
     }
 
-    func findVideoFiles(in directory: URL) -> [URL] {
+    func detectVideoSpecs(from videos: [URL]) {
+        Task {
+            var specs: [VideoSpec] = []
+            var seenKeys = Set<String>()
+
+            for video in videos {
+                if let info = getBasicVideoInfo(video) {
+                    let spec = VideoSpec(width: info.width, height: info.height, fps: info.fps)
+                    if !seenKeys.contains(spec.key) {
+                        specs.append(spec)
+                        seenKeys.insert(spec.key)
+                    }
+                }
+            }
+
+            await MainActor.run {
+                self.detectedSpecs = specs.sorted { $0.displayName < $1.displayName }
+            }
+        }
+    }
+
+    func getBasicVideoInfo(_ videoURL: URL) -> (width: Int, height: Int, fps: Double)? {
+        // Try multiple common ffprobe locations
+        let possiblePaths = [
+            "/opt/homebrew/bin/ffprobe",  // Apple Silicon Homebrew
+            "/usr/local/bin/ffprobe",      // Intel Homebrew
+            "/usr/bin/ffprobe"             // System location
+        ]
+
+        var ffprobePath: String?
+        for path in possiblePaths {
+            if FileManager.default.fileExists(atPath: path) {
+                ffprobePath = path
+                break
+            }
+        }
+
+        guard let ffprobe = ffprobePath else {
+            print("Warning: ffprobe not found in common locations")
+            return nil
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffprobe)
+        process.arguments = [
+            "-v", "quiet",
+            "-print_format", "json",
+            "-show_streams",
+            "-select_streams", "v:0",
+            videoURL.path
+        ]
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+
+        do {
+            try process.run()
+            process.waitUntilExit()
+
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let streams = json["streams"] as? [[String: Any]],
+               let stream = streams.first {
+
+                let width = stream["width"] as? Int ?? 0
+                let height = stream["height"] as? Int ?? 0
+
+                // Parse frame rate
+                var fps = 30.0
+                if let rFrameRate = stream["r_frame_rate"] as? String {
+                    let parts = rFrameRate.split(separator: "/")
+                    if parts.count == 2,
+                       let num = Double(parts[0]),
+                       let den = Double(parts[1]),
+                       den > 0 {
+                        fps = num / den
+                    }
+                }
+
+                print("Detected: \(videoURL.lastPathComponent) - \(width)x\(height) @ \(fps)fps")
+                return (width, height, fps)
+            }
+        } catch {
+            print("Error getting video info for \(videoURL.lastPathComponent): \(error)")
+        }
+
+        return nil
+    }
+
+    func findVideoFiles(in directory: URL, includeSubdirectories: Bool = false) -> [URL] {
         let videoExtensions = ["mov", "mp4", "mxf", "MOV", "MP4", "MXF"]
         var videoFiles: [URL] = []
 
-        guard let enumerator = FileManager.default.enumerator(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return videoFiles
-        }
+        if includeSubdirectories {
+            // Recursive scan
+            guard let enumerator = FileManager.default.enumerator(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return videoFiles
+            }
 
-        for case let fileURL as URL in enumerator {
-            if videoExtensions.contains(fileURL.pathExtension) {
-                videoFiles.append(fileURL)
+            for case let fileURL as URL in enumerator {
+                if videoExtensions.contains(fileURL.pathExtension) {
+                    videoFiles.append(fileURL)
+                }
+            }
+        } else {
+            // Only scan direct contents, not subdirectories
+            guard let contents = try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                return videoFiles
+            }
+
+            for fileURL in contents {
+                // Only include regular files (not directories) with video extensions
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDirectory),
+                   !isDirectory.boolValue,
+                   videoExtensions.contains(fileURL.pathExtension) {
+                    videoFiles.append(fileURL)
+                }
             }
         }
 
@@ -455,17 +706,55 @@ struct ContentView: View {
         }
     }
 
+    func openInputDirectory() {
+        guard let dir = inputDirectory else { return }
+        NSWorkspace.shared.open(dir)
+    }
+
+    func openLUTDirectory() {
+        guard let lut = selectedLUT else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([lut])
+    }
+
+    func openOutputDirectory() {
+        guard let dir = outputDirectory else { return }
+        NSWorkspace.shared.open(dir)
+    }
+
+    func createCompressedOutputDirectory() {
+        guard let inputDir = inputDirectory else { return }
+
+        let compressedDir = inputDir.appendingPathComponent("compressed")
+
+        // Create the directory if it doesn't exist
+        do {
+            if !FileManager.default.fileExists(atPath: compressedDir.path) {
+                try FileManager.default.createDirectory(at: compressedDir, withIntermediateDirectories: true)
+            }
+            outputDirectory = compressedDir
+            lastOutputDirectory = compressedDir.path
+        } catch {
+            print("Error creating compressed directory: \(error)")
+        }
+    }
+
     func startProcessing() {
         guard let lut = selectedLUT,
               let output = outputDirectory else { return }
 
-        let bitrate = useCustomBitrate ? Int(customBitrate) : nil
+        // Convert custom bitrates from strings to integers
+        var bitrateMap: [String: Int] = [:]
+        for (key, value) in customBitrates {
+            if let bitrate = Int(value), !value.isEmpty {
+                bitrateMap[key] = bitrate
+            }
+        }
 
         processor.processVideos(
             videos: selectedVideos,
             lut: lut,
             outputDirectory: output,
-            customBitrate: bitrate,
+            customBitrates: bitrateMap,
             preserveAudio: preserveAudio
         )
     }
@@ -496,7 +785,7 @@ class VideoProcessorManager: ObservableObject {
         return outputURL
     }
 
-    func processVideos(videos: [URL], lut: URL, outputDirectory: URL, customBitrate: Int?, preserveAudio: Bool = false) {
+    func processVideos(videos: [URL], lut: URL, outputDirectory: URL, customBitrates: [String: Int], preserveAudio: Bool = false) {
         isProcessing = true
         hasError = false
         statusMessage = ""
@@ -512,8 +801,15 @@ class VideoProcessorManager: ObservableObject {
 
                 // Get video info for bitrate calculation
                 let bitrate: Int
-                if let custom = customBitrate {
-                    bitrate = custom
+                if let videoInfo = await getVideoInfo(for: video) {
+                    // Create spec key from video info
+                    let spec = VideoSpec(width: videoInfo.width, height: videoInfo.height, fps: videoInfo.fps)
+                    // Check for custom bitrate for this spec
+                    if let custom = customBitrates[spec.key] {
+                        bitrate = custom
+                    } else {
+                        bitrate = await calculateBitrate(for: video)
+                    }
                 } else {
                     bitrate = await calculateBitrate(for: video)
                 }
@@ -546,6 +842,56 @@ class VideoProcessorManager: ObservableObject {
                     statusMessage = "Successfully processed \(videos.count) file(s)"
                 }
             }
+        }
+    }
+
+    func getVideoInfo(for video: URL) async -> (width: Int, height: Int, fps: Double)? {
+        return await withCheckedContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ffprobe")
+            process.arguments = [
+                "-v", "quiet",
+                "-print_format", "json",
+                "-show_streams",
+                "-select_streams", "v:0",
+                video.path
+            ]
+
+            let pipe = Pipe()
+            process.standardOutput = pipe
+
+            do {
+                try process.run()
+                process.waitUntilExit()
+
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let streams = json["streams"] as? [[String: Any]],
+                   let stream = streams.first {
+
+                    let width = stream["width"] as? Int ?? 0
+                    let height = stream["height"] as? Int ?? 0
+
+                    // Parse frame rate
+                    var fps = 30.0
+                    if let rFrameRate = stream["r_frame_rate"] as? String {
+                        let parts = rFrameRate.split(separator: "/")
+                        if parts.count == 2,
+                           let num = Double(parts[0]),
+                           let den = Double(parts[1]),
+                           den > 0 {
+                            fps = num / den
+                        }
+                    }
+
+                    continuation.resume(returning: (width, height, fps))
+                    return
+                }
+            } catch {
+                print("Error getting video info: \(error)")
+            }
+
+            continuation.resume(returning: nil)
         }
     }
 
