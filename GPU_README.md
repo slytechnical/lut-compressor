@@ -1,6 +1,6 @@
-# GPU-Accelerated LUT Processing for M4
+# GPU-Accelerated LUT Processing
 
-This is a **custom-built Metal shader system** for GPU-accelerated LUT application on your M4 MacBook Pro. Unlike ffmpeg's CPU-based `lut3d` filter, this processes LUTs entirely on the GPU using Metal compute shaders.
+This is a **custom-built Metal shader system** for GPU-accelerated LUT application on Apple Silicon Macs. Unlike ffmpeg's CPU-based `lut3d` filter, this processes LUTs entirely on the GPU using Metal compute shaders.
 
 ## What Makes This Fast
 
@@ -16,8 +16,9 @@ CPU Decode → CPU LUT Processing → GPU Encode
 GPU Decode → GPU LUT Processing (Metal) → GPU Encode (VideoToolbox)
 ```
 - Everything stays in GPU memory
-- LUT interpolation runs on M4 GPU cores
+- LUT interpolation runs on GPU cores
 - 5-10x faster for LUT application
+- Optional LUT support (can skip to preserve original color grading)
 
 ## Components
 
@@ -56,12 +57,14 @@ Same interface as `compress.py` but **much faster** LUT processing.
 Parameters:
 - Input video path
 - Output video path
-- LUT file path
+- LUT file path (or "none" to skip LUT)
 - Target bitrate (Mbps)
+- Audio mode: "downmix" (default) or "preserve"
+- Orientation: "maintain-orientation" (default) or "fix-orientation"
 
 ## Performance Comparison
 
-Tested on M4 Pro with 6K 24fps S5 IIx footage:
+Example: 6K 24fps footage on M-series Mac:
 
 | Method | LUT Processing | Encoding | Total Time (2min clip) |
 |--------|---------------|----------|----------------------|
@@ -136,7 +139,7 @@ Size: ~570 KB
 Location: GPU unified memory
 ```
 
-M4's unified memory means zero-copy access - incredibly fast.
+Apple Silicon's unified memory means zero-copy access - incredibly fast.
 
 ## Troubleshooting
 
@@ -190,13 +193,13 @@ ffmpeg doesn't have Metal support for filters like `lut3d`. Only available GPU f
 
 No LUT support. Hence this custom solution.
 
-### M4 Advantages
+### Apple Silicon Advantages
 
-Your M4 Pro has:
-- **16-core GPU** (or 20-core on Max)
-- **Media Engine** with dual video encoders
+M-series processors feature:
+- **Multi-core GPU** (cores vary by model: M1/M2/M3/M4)
+- **Media Engine** with hardware video encoders
 - **Unified memory** with zero-copy GPU access
-- **120GB/s memory bandwidth**
+- **High memory bandwidth**
 
 This shader saturates the GPU cores while the Media Engine handles VideoToolbox encoding - true parallelism.
 
@@ -254,7 +257,7 @@ Custom implementation for personal use. Metal shader code based on standard 3D L
 
 ---
 
-**Bottom line:** This is what you wanted - GPU-accelerated LUT processing that actually uses your M4's power. Enjoy the speed! 🚀
+**Bottom line:** GPU-accelerated LUT processing that actually uses your Mac's GPU power. Enjoy the speed! 🚀
 
 
 You have two ways to run this:
@@ -264,6 +267,7 @@ python3 compress_gpu.py
 This will batch process all files in input/ with GPU acceleration
 
 Option 2: Direct GPU processor (single file)
-./metal_lut_processor "input/PANA3653.MOV" "output/test.MOV" "Sunset Hour.cube" 51
+./metal_lut_processor "input/PANA3653.MOV" "output/test.MOV" "Sunset Hour.cube" 51 downmix maintain-orientation
 
-Which would you like to try first?
+Option 3: Skip LUT to preserve original color grading
+python3 compress_gpu.py --lut none

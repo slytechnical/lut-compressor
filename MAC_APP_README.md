@@ -5,11 +5,11 @@ Beautiful, minimal Mac app for GPU-accelerated video compression with LUT applic
 ## Features
 
 ✨ **Drag-and-Drop Interface** - Just drop your video files
-🎨 **LUT Support** - Apply .cube LUTs during compression
-⚡ **GPU Accelerated** - Uses Metal shaders on M4 GPU
+🎨 **Optional LUT Support** - Apply .cube LUTs or skip to preserve original color grading
+⚡ **GPU Accelerated** - Uses Metal shaders on Apple Silicon GPU
 📊 **Progress Tracking** - Real-time progress for each file
 🎯 **Batch Processing** - Process multiple files at once
-⚙️ **Custom Settings** - Override bitrate if needed
+⚙️ **Custom Settings** - Per-resolution bitrate overrides, audio options, orientation handling
 
 ## Building the App
 
@@ -37,17 +37,20 @@ open "LUT Compressor.app"
    - Drag and drop `.MOV`, `.MP4`, or `.MXF` files onto the drop zone
    - Or click the drop zone to browse for files
 
-2. **Select LUT**
-   - Click "Choose LUT" button
-   - Select your `.cube` LUT file
+2. **Select LUT (Optional)**
+   - Click "Choose LUT (.cube) or skip for no LUT" button
+   - Select your `.cube` LUT file, or click "Clear" to skip LUT
+   - Skipping LUT preserves original color grading
 
 3. **Choose Output**
    - Click "Choose Output Folder"
    - Select where compressed videos should be saved
 
 4. **Settings (Optional)**
-   - Toggle "Custom Bitrate" if you want to override auto-calculation
-   - Enter bitrate in Mbps (e.g., 30)
+   - Toggle "Custom Bitrate" for per-resolution bitrate overrides
+   - Enter bitrate in Mbps (e.g., 30) for each resolution
+   - Toggle "Preserve Audio" to keep all audio channels (default: downmix to stereo)
+   - Toggle "Fix Orientation" to physically rotate pixels (default: maintain metadata)
 
 5. **Compress**
    - Click "Compress Videos" button
@@ -69,10 +72,10 @@ The app is a SwiftUI interface that calls the underlying `metal_lut_processor`:
 ```
 App GUI → metal_lut_processor → GPU Processing
                 ↓
-    Decode → LUT (Metal GPU) → Encode (VideoToolbox)
+    Decode → Optional LUT (Metal GPU) → Encode (VideoToolbox)
 ```
 
-All processing happens on your M4's GPU and Media Engine.
+All processing happens on the GPU and Media Engine.
 
 ## Technical Details
 
@@ -111,8 +114,8 @@ LUT Compressor.app/
 
 ### Slow performance
 - The GPU is being used! CPU usage will be low
-- Processing time: ~2 minutes for 2 minutes of 6K footage
-- This is normal for H.265 compression
+- Processing time varies by resolution and Mac model
+- This is normal for H.265 hardware compression
 
 ## Customization
 
@@ -168,5 +171,5 @@ Same as the main project - use freely for your own projects.
 
 ## Credits
 
-Built with custom Metal shaders for M4 GPU acceleration.
-Designed for Panasonic S5 IIx footage but works with any video format.
+Built with custom Metal shaders for Apple Silicon GPU acceleration.
+Works with any video format and camera.

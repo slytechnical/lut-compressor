@@ -1,8 +1,8 @@
 # GPU-Accelerated LUT Processing - Setup Guide
 
-## What I've Built For You
+## What This Provides
 
-I've created a **complete Metal-based GPU LUT processor** for your M4 MacBook Pro. Here's what's included:
+A **complete Metal-based GPU LUT processor** for Apple Silicon Macs. Here's what's included:
 
 ### Files Created:
 1. **LUTShader.metal** - Metal compute shader with tetrahedral interpolation
@@ -12,10 +12,11 @@ I've created a **complete Metal-based GPU LUT processor** for your M4 MacBook Pr
 
 ### The Problem We're Solving
 
-ffmpeg's `lut3d` filter is **CPU-only**. This custom solution moves LUT processing to your M4's GPU, giving you:
+ffmpeg's `lut3d` filter is **CPU-only**. This custom solution moves LUT processing to the GPU, giving you:
 - **5-10x faster LUT application**
 - **Near-zero CPU usage** for color processing
 - **Full GPU pipeline**: Decode → LUT (GPU) → Encode (VideoToolbox)
+- **Optional LUT**: Can skip LUT to preserve original color grading
 
 ## Installation Options
 
@@ -66,11 +67,11 @@ python3 compress.py
 
 **Reality:**
 - ❌ LUT processing uses CPU (expected, no way around it in ffmpeg)
-- ✅ VideoToolbox H.265 encoding uses M4 Media Engine
+- ✅ VideoToolbox H.265 encoding uses Media Engine
 - ✅ Works immediately, no setup needed
 - ⚠️ CPU usage is high (200-400%) but this is normal for LUT processing
 
-**The CPU usage you're seeing IS normal** - ffmpeg has no Metal support for color filters. Your M4's Video Encoder IS being used for H.265, you just don't see it in Activity Monitor's GPU metrics because it's a separate hardware block.
+**The CPU usage you're seeing IS normal** - ffmpeg has no Metal support for color filters. The hardware Video Encoder IS being used for H.265, you just don't see it in Activity Monitor's GPU metrics because it's a separate hardware block.
 
 ---
 
@@ -79,8 +80,8 @@ python3 compress.py
 Resolve has native GPU-accelerated LUT processing.
 
 **Workflow:**
-1. Import S5 IIx footage into Resolve
-2. Apply "Sunset Hour.cube" LUT in Color page
+1. Import footage into Resolve
+2. Apply .cube LUT in Color page
 3. Export with H.265 (uses VideoToolbox)
 4. Batch process multiple files
 
@@ -98,10 +99,10 @@ Resolve has native GPU-accelerated LUT processing.
 
 ## Recommendation
 
-**For your use case (batch processing S5 IIx footage for archival):**
+**For batch processing video footage for archival:**
 
 ### Short term (today):
-Use **Option 2** (`compress.py`). Yes, it pegs the CPU, but that's unavoidable with ffmpeg. The CPU usage is **expected and normal** for LUT processing. Your M4 Media Engine is handling the H.265 encoding.
+Use **Option 2** (`compress.py`). Yes, it pegs the CPU, but that's unavoidable with ffmpeg. The CPU usage is **expected and normal** for LUT processing. The hardware Media Engine is handling the H.265 encoding.
 
 ### Long term (if speed matters):
 Install Xcode and use **Option 1** for true GPU-accelerated batch processing.
@@ -192,7 +193,7 @@ Do you need to process files TODAY?
 
 ## Bottom Line
 
-**The compress.py script you have IS working correctly.** The CPU usage is high because ffmpeg has no GPU support for LUT filters - this is a limitation of ffmpeg, not your setup.
+**The compress.py script IS working correctly.** The CPU usage is high because ffmpeg has no GPU support for LUT filters - this is a limitation of ffmpeg, not your setup.
 
 **If you want GPU-accelerated LUTs:**
 1. Quick: Install Xcode, run `./build.sh`, use `compress_gpu.py`
@@ -201,7 +202,7 @@ Do you need to process files TODAY?
 **If speed isn't critical:**
 - Keep using `compress.py` - it works fine, just slower
 
-The M4's Media Engine IS encoding your video with hardware acceleration. The CPU is only being used for LUT processing, which is unavoidable in ffmpeg.
+The hardware Media Engine IS encoding your video with hardware acceleration. The CPU is only being used for LUT processing, which is unavoidable in ffmpeg.
 
 ---
 

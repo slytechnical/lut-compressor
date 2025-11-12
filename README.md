@@ -1,22 +1,32 @@
-# Panasonic S5 IIx Video Compression Tool
+# Video Compression Tool with LUT Support
 
-A Python script for batch compressing Panasonic S5 IIx footage with LUT application and hardware-accelerated H.265 encoding on Apple Silicon (M1/M2/M3/M4).
+Python scripts and native Mac app for batch compressing video footage with optional LUT application and hardware-accelerated H.265 encoding on Apple Silicon.
 
 ## Features
 
 - ✅ **Hardware-accelerated H.265 encoding** using Apple's VideoToolbox Media Engine
+- ✅ **GPU-accelerated LUT processing** with custom Metal shaders (optional)
 - ✅ **Dynamic bitrate calculation** based on resolution and frame rate
-- ✅ **LUT application** - Sunset Hour LUT baked into output
-- ✅ **Smart audio handling** - Converts S5 IIx's 4-channel audio to stereo (first 2 channels)
+- ✅ **Optional LUT application** - Skip LUT to preserve original color grading
+- ✅ **Smart audio handling** - Downmix 4-channel to stereo or preserve all channels
+- ✅ **Orientation handling** - Maintain metadata or physically rotate pixels
 - ✅ **Batch processing** with progress bars for both per-file and overall progress
 - ✅ **Multiple format support** - MOV, MP4, MXF
+- ✅ **Native Mac app** with drag-and-drop interface (optional GUI)
 - ✅ **Preserves originals** - Compressed files go to separate output directory
+
+## Three Ways to Use This Tool
+
+1. **Mac App** (`LUT Compressor.app`) - Native GUI with drag-and-drop (recommended for most users)
+2. **GPU Script** (`compress_gpu.py`) - Command-line with Metal GPU acceleration
+3. **CPU Script** (`compress.py`) - Command-line with CPU-based LUT processing
 
 ## Requirements
 
-- **macOS** with Apple Silicon (M1/M2/M3/M4 recommended for hardware acceleration)
+- **macOS** with Apple Silicon (M1/M2/M3/M4)
 - **Python 3** (pre-installed on macOS)
-- **ffmpeg** with VideoToolbox support
+- **ffmpeg** with VideoToolbox support (for CPU script)
+- **Xcode Command Line Tools** (for building GPU processor/Mac app)
 
 ### Installing ffmpeg
 
@@ -52,7 +62,7 @@ proxytest/
 3. **Create input directory** and add video files:
    ```bash
    mkdir input
-   # Copy your S5 IIx footage into ./input/
+   # Copy your video files into ./input/
    ```
 
 ## Usage
@@ -65,15 +75,16 @@ python3 compress.py
 
 That's it! The script will:
 1. Find all video files in `./input/`
-2. Process each file with the LUT
-3. Compress to H.265 using M4 Media Engine
+2. Process each file with optional LUT
+3. Compress to H.265 using hardware acceleration
 4. Save to `./output/` with `_compressed` suffix
 
 ### Example Output
 
 ```
 ============================================================
-Panasonic S5 IIx Video Compression with LUT
+Video Compression with LUT Application
+Hardware Encoding (Apple Silicon)
 ============================================================
 
 LUT file: Sunset Hour.cube
@@ -134,24 +145,32 @@ The script automatically calculates optimal bitrate based on your footage:
 
 ### Audio Processing
 
-The Panasonic S5 IIx records 4 mono audio streams (quadraphonic):
-- **Channels 1-2**: Active audio (built-in mics or 3.5mm input)
-- **Channels 3-4**: Typically silent (unless using XLR adapter)
-
-**What the script does:**
-- Detects 4-channel S5 IIx audio
+**Default behavior:**
+Some cameras record 4 mono audio streams (quadraphonic), often with content only in channels 1-2. The script:
+- Detects 4-channel audio configuration
 - Extracts first 2 channels
 - Converts to stereo AAC at 256kbps
-- Discards empty channels 3-4
+- Discards channels 3-4
+
+**Preserve all audio:**
+Use `--preserve-audio` flag (GPU script) to keep all original audio channels for cameras with true multichannel audio.
+
+### Orientation Handling
+
+**Default behavior:**
+Videos maintain their original orientation metadata. Sideways videos stay sideways with rotation metadata, displaying correctly in players that support rotation metadata.
+
+**Fix orientation:**
+Use `--fix-orientation` flag (GPU script) to physically rotate video pixels, ensuring correct display in all players.
 
 ### Hardware Acceleration
 
 **Important:** The CPU usage you see during encoding is **normal and expected**.
 
-- **LUT color grading** = CPU processing (no GPU acceleration available in ffmpeg)
-- **H.265 encoding** = M4 Media Engine (dedicated hardware, not GPU cores)
+- **LUT color grading** = CPU processing (compress.py) or GPU processing (compress_gpu.py, Mac app)
+- **H.265 encoding** = Hardware Media Engine (dedicated hardware, not GPU cores)
 
-Activity Monitor won't show this as "GPU" usage because the Media Engine is separate from GPU shader cores. Your M4's video encoder is being fully utilized even though it doesn't appear in GPU metrics.
+Activity Monitor won't show this as "GPU" usage because the Media Engine is separate from GPU shader cores. Your video encoder is being fully utilized even though it doesn't appear in GPU metrics.
 
 To verify Media Engine usage:
 ```bash
@@ -227,21 +246,28 @@ elif pixel_count <= 5952 * 3968:  # 6K open gate
 
 ## Performance
 
-On Apple M4 Pro:
+**CPU Script (compress.py):**
 - **6K 24fps**: ~1-2x realtime (2 min video takes 1-2 min to encode)
 - **4K 60fps**: ~2-3x realtime
 - **1080p 120fps**: ~5-10x realtime
+- High CPU usage (200-400%) for LUT processing
+
+**GPU Script/Mac App (compress_gpu.py):**
+- **6K 24fps**: ~5-10x realtime (much faster LUT processing)
+- **4K 60fps**: ~8-15x realtime
+- Low CPU usage (<50%), GPU handles LUT processing
 
 Performance varies based on:
 - Resolution and frame rate
 - LUT complexity
+- Apple Silicon generation (M1/M2/M3/M4)
 - Available RAM
 - Thermal conditions
 
 ## File Size Expectations
 
-Typical compression ratios from S5 IIx originals:
-- **6K Open Gate 24fps**: 85-90% reduction (400GB → 40-60GB)
+Typical compression ratios from high-bitrate camera originals:
+- **6K Open Gate 24fps**: 85-90% reduction
 - **4K 60fps**: 80-85% reduction
 - **1080p**: 70-80% reduction
 
@@ -267,14 +293,16 @@ This is a personal tool. Use freely for your own projects.
 
 - LUT application inspired by ffmpeg's `lut3d` filter
 - VideoToolbox integration based on Apple Silicon optimization guides
-- Bitrate calculations tuned for Panasonic S5 IIx footage characteristics
+- Metal GPU acceleration for high-performance LUT processing
+- Bitrate calculations tuned for H.265/HEVC efficiency
 
 ## Contributing
 
-Feel free to fork and modify for your own camera system!
+Feel free to fork and modify for your specific needs!
 
 Common modifications:
-- Change LUT file
-- Adjust bitrate calculations for different cameras
+- Change default LUT file
+- Adjust bitrate calculations for different camera systems
 - Add support for different audio configurations
 - Customize output naming schemes
+- Add preset management to Mac app
