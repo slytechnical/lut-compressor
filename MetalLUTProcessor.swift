@@ -285,13 +285,15 @@ class VideoProcessor {
     let lutProcessor: MetalLUTProcessor?
     let targetBitrate: Int
     let preserveAudio: Bool
+    let maintainOrientation: Bool
 
-    init(inputURL: URL, outputURL: URL, lutProcessor: MetalLUTProcessor?, targetBitrate: Int, preserveAudio: Bool = false) {
+    init(inputURL: URL, outputURL: URL, lutProcessor: MetalLUTProcessor?, targetBitrate: Int, preserveAudio: Bool = false, maintainOrientation: Bool = true) {
         self.inputURL = inputURL
         self.outputURL = outputURL
         self.lutProcessor = lutProcessor
         self.targetBitrate = targetBitrate
         self.preserveAudio = preserveAudio
+        self.maintainOrientation = maintainOrientation
     }
 
     func process(progressCallback: @escaping (Double) -> Void) -> Bool {
@@ -310,12 +312,89 @@ class VideoProcessor {
             return false
         }
 
-        let videoOutputSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferMetalCompatibilityKey as String: true
-        ]
+        // Determine if we need to apply rotation during decode
+        let transform = videoTrack.preferredTransform
+        let naturalSize = videoTrack.naturalSize
 
-        let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoOutputSettings)
+        var videoOutput: AVAssetReaderOutput
+
+        if !maintainOrientation {
+            // Apply video composition to rotate frames during decode
+            let angle = atan2(transform.b, transform.a)
+            let degrees = angle * 180.0 / .pi
+
+            // Determine if we need rotation and what the output size should be
+            var renderSize = naturalSize
+            var shouldRotate = false
+
+            // Check if there's a 90° or 270° rotation
+            if abs(degrees - 90) < 1 || abs(degrees + 90) < 1 || abs(degrees - 270) < 1 || abs(degrees + 270) < 1 {
+                // Swap dimensions for 90° or 270° rotations
+                renderSize = CGSize(width: naturalSize.height, height: naturalSize.width)
+                shouldRotate = true
+            } else if abs(abs(degrees) - 180) < 1 {
+                // 180° rotation - dimensions stay the same
+                shouldRotate = true
+            }
+
+            if shouldRotate {
+                let videoComposition = AVMutableVideoComposition()
+                videoComposition.renderSize = renderSize
+                videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(videoTrack.nominalFrameRate))
+
+                let instruction = AVMutableVideoCompositionInstruction()
+                instruction.timeRange = CMTimeRange(start: .zero, duration: asset.duration)
+
+                let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
+
+                // Build proper transform to rotate and position the video
+                // The metadata rotation tells us how to rotate to display correctly
+                // We need to apply that rotation to the pixels
+                var finalTransform = CGAffineTransform.identity
+
+                if abs(degrees - 90) < 1 {
+                    // 90° clockwise rotation
+                    // Translate first, then rotate
+                    finalTransform = CGAffineTransform(translationX: naturalSize.height, y: 0)
+                    finalTransform = finalTransform.rotated(by: .pi / 2)
+                } else if abs(degrees + 90) < 1 || abs(degrees - 270) < 1 {
+                    // 90° counter-clockwise rotation
+                    finalTransform = CGAffineTransform(translationX: 0, y: naturalSize.width)
+                    finalTransform = finalTransform.rotated(by: -.pi / 2)
+                } else if abs(abs(degrees) - 180) < 1 {
+                    // 180° rotation
+                    finalTransform = CGAffineTransform(translationX: naturalSize.width, y: naturalSize.height)
+                    finalTransform = finalTransform.rotated(by: .pi)
+                }
+
+                layerInstruction.setTransform(finalTransform, at: .zero)
+                instruction.layerInstructions = [layerInstruction]
+                videoComposition.instructions = [instruction]
+
+                let outputSettings: [String: Any] = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferMetalCompatibilityKey as String: true
+                ]
+
+                videoOutput = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: outputSettings)
+                (videoOutput as! AVAssetReaderVideoCompositionOutput).videoComposition = videoComposition
+            } else {
+                // No rotation needed
+                let videoOutputSettings: [String: Any] = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferMetalCompatibilityKey as String: true
+                ]
+                videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoOutputSettings)
+            }
+        } else {
+            // No rotation - read frames as-is
+            let videoOutputSettings: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ]
+            videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoOutputSettings)
+        }
+
         reader.add(videoOutput)
 
         // Add audio output if present
@@ -344,7 +423,30 @@ class VideoProcessor {
             return false
         }
 
-        let naturalSize = videoTrack.naturalSize
+        // Calculate output dimensions (using transform and naturalSize from earlier)
+        var outputWidth: CGFloat
+        var outputHeight: CGFloat
+
+        if !maintainOrientation {
+            // When we fix orientation, frames come from video composition already rotated
+            // Check if rotation requires dimension swap
+            let angle = atan2(transform.b, transform.a)
+            let needsDimensionSwap = abs(angle - .pi / 2) < 0.01 || abs(angle + .pi / 2) < 0.01
+
+            if needsDimensionSwap {
+                // 90° or 270° rotation - dimensions are swapped after composition
+                outputWidth = naturalSize.height
+                outputHeight = naturalSize.width
+            } else {
+                // No rotation or 180° - dimensions stay the same
+                outputWidth = naturalSize.width
+                outputHeight = naturalSize.height
+            }
+        } else {
+            // Maintain original orientation - use original dimensions
+            outputWidth = naturalSize.width
+            outputHeight = naturalSize.height
+        }
 
         // VideoToolbox H.265 settings
         let compressionProperties: [String: Any] = [
@@ -354,20 +456,29 @@ class VideoProcessor {
 
         let videoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
-            AVVideoWidthKey: naturalSize.width,
-            AVVideoHeightKey: naturalSize.height,
+            AVVideoWidthKey: outputWidth,
+            AVVideoHeightKey: outputHeight,
             AVVideoCompressionPropertiesKey: compressionProperties
         ]
 
         let writerInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         writerInput.expectsMediaDataInRealTime = false
 
+        // Set transform based on mode
+        if maintainOrientation {
+            // Preserve original orientation metadata
+            writerInput.transform = transform
+        } else {
+            // Frames are already rotated by video composition - use identity
+            writerInput.transform = .identity
+        }
+
         let pixelBufferAdaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: writerInput,
             sourcePixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: Int(naturalSize.width),
-                kCVPixelBufferHeightKey as String: Int(naturalSize.height),
+                kCVPixelBufferWidthKey as String: Int(outputWidth),
+                kCVPixelBufferHeightKey as String: Int(outputHeight),
                 kCVPixelBufferMetalCompatibilityKey as String: true
             ]
         )
@@ -499,8 +610,10 @@ func main() {
     let args = CommandLine.arguments
 
     guard args.count >= 5 else {
-        print("Usage: MetalLUTProcessor <input.mov> <output.mov> <lut.cube|none> <bitrate_mbps> [preserve|downmix]")
+        print("Usage: MetalLUTProcessor <input.mov> <output.mov> <lut.cube|none> <bitrate_mbps> [preserve|downmix] [fix-orientation|maintain-orientation]")
         print("  Use 'none' for LUT path to preserve original color grading without LUT")
+        print("  Audio: 'preserve' keeps all channels, 'downmix' converts 4-channel to stereo (default)")
+        print("  Orientation: 'maintain-orientation' preserves original metadata (default), 'fix-orientation' rotates video pixels")
         exit(1)
     }
 
@@ -510,6 +623,8 @@ func main() {
     let bitrateMbps = Int(args[4]) ?? 50
     let audioMode = args.count >= 6 ? args[5] : "downmix"
     let preserveAudio = (audioMode == "preserve")
+    let orientationMode = args.count >= 7 ? args[6] : "maintain-orientation"
+    let maintainOrientation = (orientationMode == "maintain-orientation")
 
     // Parse LUT (optional)
     var processor: MetalLUTProcessor? = nil
@@ -543,7 +658,8 @@ func main() {
         outputURL: outputURL,
         lutProcessor: processor,
         targetBitrate: targetBitrate,
-        preserveAudio: preserveAudio
+        preserveAudio: preserveAudio,
+        maintainOrientation: maintainOrientation
     )
 
     if processor != nil {

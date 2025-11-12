@@ -126,7 +126,7 @@ def generate_unique_output_path(input_path, output_dir):
 
     return output_path
 
-def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_files=1, bitrate_override=None, resolution_override=None, preserve_audio=False):
+def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_files=1, bitrate_override=None, resolution_override=None, preserve_audio=False, fix_orientation=False):
     """Compress video with GPU-accelerated LUT and hardware H.265 encoding"""
 
     print(f"\n{'='*60}")
@@ -178,7 +178,8 @@ def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_
         str(output_path),
         str(lut_path),
         str(int(target_bitrate)),
-        "preserve" if preserve_audio else "downmix"
+        "preserve" if preserve_audio else "downmix",
+        "fix-orientation" if fix_orientation else "maintain-orientation"
     ]
 
     try:
@@ -280,6 +281,8 @@ Examples:
                         help=f'Output directory path (default: {DEFAULT_OUTPUT_DIR})')
     parser.add_argument('--preserve-audio', action='store_true',
                         help='Preserve all original audio channels instead of downmixing to stereo (default: downmix 4-channel to stereo)')
+    parser.add_argument('--fix-orientation', action='store_true',
+                        help='Physically rotate video pixels to display right-side up (default: maintain original orientation metadata)')
 
     args = parser.parse_args()
 
@@ -360,7 +363,8 @@ Examples:
             total_files=total_files,
             bitrate_override=bitrate_override,
             resolution_override=resolution_override,
-            preserve_audio=args.preserve_audio
+            preserve_audio=args.preserve_audio,
+            fix_orientation=args.fix_orientation
         ):
             success_count += 1
         else:

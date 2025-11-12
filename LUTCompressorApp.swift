@@ -52,6 +52,7 @@ struct ContentView: View {
     @State private var outputDirectory: URL?
     @State private var inputDirectory: URL? // Track source directory for videos
     @State private var preserveAudio = false
+    @State private var fixOrientation = false
     @State private var includeSubdirectories = false
     @State private var isDragging = false
 
@@ -342,6 +343,15 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Preserve All Audio Channels")
                                 Text("Default: Downmix 4-channel audio to stereo")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        Toggle(isOn: $fixOrientation) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Fix Orientation (Rotate Pixels)")
+                                Text("Default: Maintain original orientation metadata")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                             }
@@ -798,7 +808,8 @@ struct ContentView: View {
             lut: selectedLUT,  // Can be nil
             outputDirectory: output,
             customBitrates: bitrateMap,
-            preserveAudio: preserveAudio
+            preserveAudio: preserveAudio,
+            fixOrientation: fixOrientation
         )
     }
 }
@@ -846,7 +857,7 @@ class VideoProcessorManager: ObservableObject {
         return outputURL
     }
 
-    func processVideos(videos: [URL], lut: URL?, outputDirectory: URL, customBitrates: [String: Int], preserveAudio: Bool = false) {
+    func processVideos(videos: [URL], lut: URL?, outputDirectory: URL, customBitrates: [String: Int], preserveAudio: Bool = false, fixOrientation: Bool = false) {
         isProcessing = true
         hasError = false
         statusMessage = ""
@@ -893,7 +904,8 @@ class VideoProcessorManager: ObservableObject {
                     output: outputURL,
                     lut: lut,
                     bitrate: bitrate,
-                    preserveAudio: preserveAudio
+                    preserveAudio: preserveAudio,
+                    fixOrientation: fixOrientation
                 )
 
                 if !success {
@@ -995,7 +1007,7 @@ class VideoProcessorManager: ObservableObject {
         return 50
     }
 
-    func runMetalProcessor(input: URL, output: URL, lut: URL?, bitrate: Int, preserveAudio: Bool = false) async -> Bool {
+    func runMetalProcessor(input: URL, output: URL, lut: URL?, bitrate: Int, preserveAudio: Bool = false, fixOrientation: Bool = false) async -> Bool {
         // Get the path to the Metal processor inside the app bundle
         let bundle = Bundle.main
         let processorPath: String
@@ -1020,7 +1032,8 @@ class VideoProcessorManager: ObservableObject {
             output.path,
             lutArg,
             String(bitrate),
-            preserveAudio ? "preserve" : "downmix"
+            preserveAudio ? "preserve" : "downmix",
+            fixOrientation ? "fix-orientation" : "maintain-orientation"
         ]
 
         // Capture stdout and stderr
