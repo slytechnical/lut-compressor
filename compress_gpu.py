@@ -126,7 +126,7 @@ def generate_unique_output_path(input_path, output_dir):
 
     return output_path
 
-def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_files=1, bitrate_override=None, resolution_override=None, preserve_audio=False, fix_orientation=False):
+def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_files=1, bitrate_override=None, resolution_override=None, preserve_audio=False, fix_orientation=False, split_by_timecode=False):
     """Compress video with GPU-accelerated LUT and hardware H.265 encoding"""
 
     print(f"\n{'='*60}")
@@ -179,7 +179,8 @@ def compress_video_gpu(input_path, output_path, lut_path, current_file=1, total_
         str(lut_path),
         str(int(target_bitrate)),
         "preserve" if preserve_audio else "downmix",
-        "fix-orientation" if fix_orientation else "maintain-orientation"
+        "fix-orientation" if fix_orientation else "maintain-orientation",
+        "split-timecode" if split_by_timecode else "no-split"
     ]
 
     try:
@@ -283,6 +284,8 @@ Examples:
                         help='Preserve all original audio channels instead of downmixing to stereo (default: downmix 4-channel to stereo)')
     parser.add_argument('--fix-orientation', action='store_true',
                         help='Physically rotate video pixels to display right-side up (default: maintain original orientation metadata)')
+    parser.add_argument('--split-by-timecode', action='store_true',
+                        help='Automatically split video into multiple takes based on LTC timecode resets in audio (for musicians recording multiple takes)')
 
     args = parser.parse_args()
 
@@ -364,7 +367,8 @@ Examples:
             bitrate_override=bitrate_override,
             resolution_override=resolution_override,
             preserve_audio=args.preserve_audio,
-            fix_orientation=args.fix_orientation
+            fix_orientation=args.fix_orientation,
+            split_by_timecode=args.split_by_timecode
         ):
             success_count += 1
         else:

@@ -51,14 +51,17 @@ struct ContentView: View {
     @State private var selectedVideos: [URL] = []
     @State private var outputDirectory: URL?
     @State private var inputDirectory: URL? // Track source directory for videos
-    @State private var preserveAudio = false
-    @State private var fixOrientation = false
     @State private var includeSubdirectories = false
     @State private var isDragging = false
 
     // Track detected video specs and custom bitrates
     @State private var detectedSpecs: [VideoSpec] = []
     @State private var customBitrates: [String: String] = [:] // "6K 24fps" -> bitrate string
+
+    // Persistent settings
+    @AppStorage("preserveAudio") private var preserveAudio = false
+    @AppStorage("fixOrientation") private var fixOrientation = false
+    @AppStorage("splitByTimecode") private var splitByTimecode = false
 
     // Remember last used directories independently
     @AppStorage("lastVideoDirectory") private var lastVideoDirectory: String = ""
@@ -352,6 +355,15 @@ struct ContentView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Fix Orientation (Rotate Pixels)")
                                 Text("Default: Maintain original orientation metadata")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+
+                        Toggle(isOn: $splitByTimecode) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Split into multiple files by looping audio timecode")
+                                Text("For musicians: Detects LTC timecode resets and splits into separate take files")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
                             }
@@ -809,7 +821,8 @@ struct ContentView: View {
             outputDirectory: output,
             customBitrates: bitrateMap,
             preserveAudio: preserveAudio,
-            fixOrientation: fixOrientation
+            fixOrientation: fixOrientation,
+            splitByTimecode: splitByTimecode
         )
     }
 }
@@ -857,7 +870,7 @@ class VideoProcessorManager: ObservableObject {
         return outputURL
     }
 
-    func processVideos(videos: [URL], lut: URL?, outputDirectory: URL, customBitrates: [String: Int], preserveAudio: Bool = false, fixOrientation: Bool = false) {
+    func processVideos(videos: [URL], lut: URL?, outputDirectory: URL, customBitrates: [String: Int], preserveAudio: Bool = false, fixOrientation: Bool = false, splitByTimecode: Bool = false) {
         isProcessing = true
         hasError = false
         statusMessage = ""
@@ -905,7 +918,8 @@ class VideoProcessorManager: ObservableObject {
                     lut: lut,
                     bitrate: bitrate,
                     preserveAudio: preserveAudio,
-                    fixOrientation: fixOrientation
+                    fixOrientation: fixOrientation,
+                    splitByTimecode: splitByTimecode
                 )
 
                 if !success {
@@ -1007,7 +1021,7 @@ class VideoProcessorManager: ObservableObject {
         return 50
     }
 
-    func runMetalProcessor(input: URL, output: URL, lut: URL?, bitrate: Int, preserveAudio: Bool = false, fixOrientation: Bool = false) async -> Bool {
+    func runMetalProcessor(input: URL, output: URL, lut: URL?, bitrate: Int, preserveAudio: Bool = false, fixOrientation: Bool = false, splitByTimecode: Bool = false) async -> Bool {
         // Get the path to the Metal processor inside the app bundle
         let bundle = Bundle.main
         let processorPath: String
@@ -1033,7 +1047,8 @@ class VideoProcessorManager: ObservableObject {
             lutArg,
             String(bitrate),
             preserveAudio ? "preserve" : "downmix",
-            fixOrientation ? "fix-orientation" : "maintain-orientation"
+            fixOrientation ? "fix-orientation" : "maintain-orientation",
+            splitByTimecode ? "split-timecode" : "no-split"
         ]
 
         // Capture stdout and stderr

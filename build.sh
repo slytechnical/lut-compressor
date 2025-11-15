@@ -21,6 +21,7 @@ swiftc -O \
     -framework AVFoundation \
     -framework VideoToolbox \
     -framework CoreMedia \
+    -framework CoreAudio \
     -framework Foundation \
     MetalLUTProcessor.swift \
     -o metal_lut_processor

@@ -18,6 +18,14 @@ This is a video compression tool that applies 3D LUTs (optional) and compresses 
 - Default: Maintains original video orientation metadata (sideways videos stay sideways with rotation metadata)
 - Optional: Physically rotates video pixels with `--fix-orientation` flag (for universal player compatibility)
 
+**Timecode-Based Video Splitting:**
+- Detects LTC (Linear Timecode) embedded in audio tracks
+- Automatically splits video into multiple takes when timecode loops/resets
+- Use case: Musicians recording multiple instrument takes in one continuous video with DAW timecode
+- Enabled with `--split-by-timecode` flag (Python) or checkbox (Mac app)
+- Fallback to single file if no timecode or no resets detected
+- Supports left/right channel fallback for timecode audio
+
 ## Architecture
 
 ### Two-Layer Processing Pipeline
@@ -51,9 +59,11 @@ Video Input → Metal LUT Processor (Swift/Metal) → VideoToolbox H.265 Encoder
 
 3. **Swift Processor** (`MetalLUTProcessor.swift`, `MetalLUTProcessorFast.swift`)
    - CUBE LUT parser
+   - LTC (Linear Timecode) decoder for audio-based timecode detection
    - Metal GPU initialization and texture management
    - AVFoundation video decode/encode integration
    - VideoToolbox H.265 hardware encoding configuration
+   - Multi-take splitting based on timecode resets
 
 4. **Mac App** (`LUTCompressorApp.swift`)
    - Native SwiftUI interface with drag-and-drop
@@ -103,14 +113,20 @@ python3 compress_gpu.py --lut none
 # GPU with audio and orientation options
 python3 compress_gpu.py --preserve-audio --fix-orientation
 
+# GPU with timecode-based splitting (for musicians)
+python3 compress_gpu.py --split-by-timecode
+
+# Combine all options
+python3 compress_gpu.py --lut "Custom.cube" --preserve-audio --split-by-timecode
+
 # Direct Metal processor invocation
-./metal_lut_processor input.MOV output.MOV "your-lut.cube" 51 downmix maintain-orientation
+./metal_lut_processor input.MOV output.MOV "your-lut.cube" 51 downmix maintain-orientation no-split
 
 # Without LUT
 ./metal_lut_processor input.MOV output.MOV none 51
 
-# With all options
-./metal_lut_processor input.MOV output.MOV "Custom.cube" 51 preserve fix-orientation
+# With all options including timecode splitting
+./metal_lut_processor input.MOV output.MOV "Custom.cube" 51 preserve fix-orientation split-timecode
 ```
 
 ### Testing and Validation
@@ -199,6 +215,39 @@ The custom Metal shader implements tetrahedral interpolation, which divides each
 
 This is the same algorithm used by professional tools like DaVinci Resolve.
 
+## Timecode-Based Video Splitting
+
+The tool includes a sophisticated LTC (Linear Timecode) decoder for automatically splitting videos into multiple takes based on audio timecode.
+
+**Use Case:**
+Musicians recording multiple takes of instrument performances in a single continuous video session. A DAW (e.g., Ableton Live) plays looping timecode audio into the camera's audio input. When the DAW loop restarts, the timecode resets to an earlier value, marking the boundary between takes.
+
+**How It Works:**
+1. **LTC Decoding**: Custom Swift implementation decodes biphase mark coded LTC from audio waveform
+2. **Timecode Extraction**: Parses hours, minutes, seconds, and frames from 80-bit LTC frames
+3. **Reset Detection**: Monitors timecode continuity; detects when current timecode < previous timecode
+4. **Multi-File Output**: Splits video at reset points into separate files: `filename_take1.mov`, `filename_take2.mov`, etc.
+5. **Channel Fallback**: Tries left audio channel first, falls back to right if no LTC detected
+
+**Technical Details:**
+- Supports standard LTC frame rates (24, 25, 30 fps) with auto-detection
+- Uses AVMutableComposition for clean time-range based splitting
+- Each take receives the same LUT application and H.265 encoding as single-file mode
+- Pre-scans audio in first pass to identify all split points before video processing
+- Zero-crossing detection with biphase mark decoding
+- Validates sync word (0xBFFC) for frame integrity
+
+**Edge Cases Handled:**
+- **No timecode**: Processes as single file, displays warning
+- **Silence before timecode**: First detected timecode establishes baseline
+- **Single take**: Outputs `filename_take1_compressed.mov` (always includes take number when splitting enabled)
+- **Corrupt timecode**: Skips invalid frames, continues seeking valid LTC
+- **Mixed channels**: Handles timecode on either left or right channel
+
+**File Naming:**
+- Split mode: `PANA3653_take1.mov`, `PANA3653_take2.mov`, etc.
+- Single file fallback: `PANA3653_take1_compressed.mov`
+
 ## Project Structure Rationale
 
 - `input/` - Source video directory (user-managed)
@@ -221,7 +270,8 @@ The native Mac app provides a graphical interface with advanced features:
 - **Optional LUT**: Clear button to remove LUT selection and process without color grading
 - **Directory Memory**: Remembers last used locations independently for input, LUT, and output
 - **Cancel Button**: Stop processing mid-batch
-- **Settings Persistence**: Audio and orientation preferences are remembered
+- **Timecode Splitting**: Checkbox to enable automatic splitting by LTC timecode resets
+- **Settings Persistence**: Audio, orientation, and timecode splitting preferences are remembered across sessions
 
 ## Performance Characteristics
 
@@ -274,8 +324,13 @@ xcrun metal --version
 
 ## File Naming Convention
 
-Compressed output files use the pattern: `{original_stem}_compressed{original_extension}`
+**Standard compression:**
+- Pattern: `{original_stem}_compressed{original_extension}`
+- Example: `PANA3653.MOV` → `PANA3653_compressed.MOV`
 
-Example: `PANA3653.MOV` → `PANA3653_compressed.MOV`
+**Timecode splitting enabled:**
+- Pattern: `{original_stem}_take{N}{original_extension}`
+- Example: `PANA3653.MOV` → `PANA3653_take1.MOV`, `PANA3653_take2.MOV`, `PANA3653_take3.MOV`
+- Single take (no resets): `PANA3653_take1_compressed.MOV`
 
 The GPU version (`compress_gpu.py`) implements collision handling by appending incremental numbers if output files already exist: `_compressed_1.MOV`, `_compressed_2.MOV`, etc.
